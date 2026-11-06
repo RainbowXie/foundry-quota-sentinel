@@ -123,8 +123,10 @@ func TestParseCommandCodeQuotaMalformedJSON(t *testing.T) {
 
 func TestCommandCodeQuerierHTTPContract(t *testing.T) {
 	var gotCookie string
+	var gotUserAgent string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotCookie = r.Header.Get("cookie")
+		gotUserAgent = r.Header.Get("User-Agent")
 		switch r.URL.Path {
 		case "/internal/billing/credits":
 			fmt.Fprint(w, commandCodeCreditsFixture)
@@ -143,6 +145,12 @@ func TestCommandCodeQuerierHTTPContract(t *testing.T) {
 	}
 	if !strings.Contains(gotCookie, "session_token=x") {
 		t.Errorf("cookie not sent: %q", gotCookie)
+	}
+	if gotUserAgent != commandCodeUserAgent {
+		t.Errorf("user-agent = %q, want the browser UA %q", gotUserAgent, commandCodeUserAgent)
+	}
+	if !strings.HasPrefix(gotUserAgent, "Mozilla/5.0 ") {
+		t.Errorf("user-agent must look like a browser, got %q", gotUserAgent)
 	}
 	if math.Abs(got.Rolling.UsagePercent-13.144901) > 0.0005 {
 		t.Errorf("rolling percent = %v, want ~13.144901", got.Rolling.UsagePercent)

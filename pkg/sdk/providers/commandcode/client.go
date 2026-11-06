@@ -9,9 +9,14 @@ import (
 )
 
 const (
-	commandCodeAPIBase        = "https://api.commandcode.ai"
+	commandCodeAPIBase         = "https://api.commandcode.ai"
 	commandCodeMaxResponseSize = 1 << 20
 	commandCodeRequestTimeout  = 15 * time.Second
+
+	// commandCodeUserAgent 固定为浏览器 UA: 上游 Cloudflare 对非浏览器客户端做
+	// UA/TLS 指纹级拦截 (实测 Python 客户端会拿到 403 或直接握手超时), 而浏览器
+	// UA 稳定返回 200。轮询一旦被拦就会静默失效, 7 天后会话饿死。
+	commandCodeUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
 )
 
 // CommandCodeQuerier 负责与 commandcode.ai API origin 交互获取配额信息。
@@ -68,6 +73,7 @@ func (q *CommandCodeQuerier) getJSON(client *http.Client, path string) (string, 
 	}
 	req.Header.Set("accept", "*/*")
 	req.Header.Set("cookie", q.Cookie)
+	req.Header.Set("user-agent", commandCodeUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("http request: %w", err)
