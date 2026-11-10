@@ -82,6 +82,13 @@ func FormatCommandCodeTable(accountName string, data *commandcode.QuotaData) str
 	sb.WriteString("\n========================================\n")
 	sb.WriteString(fmt.Sprintf("  CommandCode 账户 %q\n", accountName))
 	sb.WriteString("----------------------------------------\n")
+	if data.Lapsed {
+		// 订阅失效不是抓取失败：不要打印 0% 进度条冒充"额度充足"。
+		sb.WriteString("  CommandCode 订阅已失效\n")
+		sb.WriteString("========================================\n")
+		sb.WriteString(fmt.Sprintf("\n查询时间: %s\n", data.FetchedAt.Format("2006-01-02 15:04:05")))
+		return sb.String()
+	}
 	sb.WriteString(fmt.Sprintf("  5 小时用量: %s  reset in %s\n", ProgressBar(data.Rolling.UsagePercent, 18), data.Rolling.ResetDisplay))
 	sb.WriteString(fmt.Sprintf("  周用量:     %s  reset in %s\n", ProgressBar(data.Weekly.UsagePercent, 18), data.Weekly.ResetDisplay))
 	if data.Monthly != nil {

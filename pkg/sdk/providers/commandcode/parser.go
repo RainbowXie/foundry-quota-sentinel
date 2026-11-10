@@ -24,15 +24,19 @@ type commandCodeWindow struct {
 	ResetAt  *int64   `json:"resetAt,omitempty"`
 }
 
+// commandCodeWindowLimits 是 windowLimits 的原生形状。
+// 订阅掉线时两个窗口均为 null 且 limited=false，见 credits 解析处的说明。
+type commandCodeWindowLimits struct {
+	Limited  *bool              `json:"limited,omitempty"`
+	FiveHour *commandCodeWindow `json:"fiveHour,omitempty"`
+	Weekly   *commandCodeWindow `json:"weekly,omitempty"`
+}
+
 type commandCodeCreditsResponse struct {
 	Credits *struct {
 		MonthlyCredits *float64 `json:"monthlyCredits,omitempty"`
 	} `json:"credits,omitempty"`
-	WindowLimits *struct {
-		Limited  *bool              `json:"limited,omitempty"`
-		FiveHour *commandCodeWindow `json:"fiveHour,omitempty"`
-		Weekly   *commandCodeWindow `json:"weekly,omitempty"`
-	} `json:"windowLimits,omitempty"`
+	WindowLimits *commandCodeWindowLimits `json:"windowLimits,omitempty"`
 }
 
 type commandCodeSubscription struct {
@@ -50,6 +54,12 @@ func ParseCommandCodeQuota(creditsBody, subsBody string, now time.Time) (*QuotaD
 	}
 	if credits.WindowLimits == nil {
 		return nil, fmt.Errorf("commandcode credits 响应缺少 windowLimits")
+	}
+	// 订阅掉线的响应形状（实测）：limited=false 且 fiveHour/weekly 都为 null，
+	// subscriptions 的 data 也是 null。这不是抓取失败，也不该让用户去重新登录，
+	// 而是一个明确的"订阅已失效"状态。
+	if commandCodeWindowLimitsLapsed(credits.WindowLimits) {
+		return &QuotaData{Lapsed: true, FetchedAt: now}, nil
 	}
 	var subs commandCodeSubscription
 	if err := json.Unmarshal([]byte(subsBody), &subs); err != nil {
@@ -80,6 +90,16 @@ func ParseCommandCodeQuota(creditsBody, subsBody string, now time.Time) (*QuotaD
 		Monthly:   monthly,
 		FetchedAt: now,
 	}, nil
+}
+
+// commandCodeWindowLimitsLapsed 判定"没有有效订阅"的窗口形状。
+// 只认两个窗口都缺失且未被标记为 limited 的情况；只要还带窗口数据就仍按
+// 正常额度解析，避免上游字段漂移被误当成订阅失效。
+func commandCodeWindowLimitsLapsed(w *commandCodeWindowLimits) bool {
+	if w.FiveHour != nil || w.Weekly != nil {
+		return false
+	}
+	return w.Limited == nil || !*w.Limited
 }
 
 func parseCommandCodeWindow(w *commandCodeWindow, name string, now time.Time) (QuotaUsage, error) {

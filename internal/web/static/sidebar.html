@@ -1611,6 +1611,17 @@
                     view.errorAction = { label: "重新登录", class: "ccLogin" };
                 } else if (a.quota) {
                     var d = a.quota;
+                    // 订阅失效（实测：5h/weekly 窗口都是 null、subscriptions
+                    // data 为 null）：凭据是好的，问题在套餐。展示明确提示，
+                    // 不给「重新登录」——重登解决不了没订阅。
+                    if (d.lapsed) {
+                        view.bodyExtensions = [{
+                            class: "qlapse",
+                            content: "订阅已失效"
+                        }];
+                        view.rows = [];
+                        return view;
+                    }
                     if (d.rolling) view.rows.push({
                         label: "Rolling",
                         percent: d.rolling.usage_percent,

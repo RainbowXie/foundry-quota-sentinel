@@ -245,3 +245,24 @@ func TestVerifyCredentialIgnoresUnparseableQuota(t *testing.T) {
 		t.Fatal("VerifyCredential must reject a 401")
 	}
 }
+
+// TestParseCommandCodeLapsedSubscription 用线上实测的"订阅掉线"响应断言：
+// 这不是抓取失败，而是可以渲染的 lapsed 状态（凭据仍然有效）。
+func TestParseCommandCodeLapsedSubscription(t *testing.T) {
+	credits := `{"credits":{"belowThreshold":false,"creditThreshold":0,"monthlyCredits":0,` +
+		`"purchasedCredits":0,"premiumMonthlyCredits":0,"opensourceMonthlyCredits":0,` +
+		`"monthlyCreditsGranted":70},"windowLimits":{"limited":false,"exceeded":null,` +
+		`"fiveHour":null,"weekly":null},"sandboxAccess":false,"sandboxMinutes":null}`
+	subs := `{"success":true,"data":null}`
+
+	got, err := ParseCommandCodeQuota(credits, subs, testCommandCodeNow)
+	if err != nil {
+		t.Fatalf("lapsed subscription must parse as a state, got error: %v", err)
+	}
+	if !got.Lapsed {
+		t.Fatal("lapsed subscription must set Lapsed")
+	}
+	if got.Monthly != nil {
+		t.Fatal("lapsed subscription must not render a monthly row")
+	}
+}
