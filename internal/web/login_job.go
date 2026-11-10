@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +19,7 @@ const (
 	loginJobFailed    = "failed"
 
 	// 终态作业只保留一段时间，避免作业表随运行时长无界增长。
-	loginJobRetention     = 15 * time.Minute
+	loginJobRetention      = 15 * time.Minute
 	loginJobMaxPerProvider = 20
 	// 失败原因只取 stderr 的尾部，够定位问题又不把整段日志塞进作业表。
 	loginReasonLimit = 1 << 10
@@ -186,20 +187,68 @@ func (b *loginStderrBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// firstLine 取第一行非空文本并截断，作为卡片上可读的失败原因。
-func (b *loginStderrBuffer) firstLine() string {
+// reason 提取卡片上要展示的失败原因。
+//
+// 不能取"第一行"：登录子进程的 stderr 里混着 browserauth 的 DevTools 探测日志
+// 与各 provider 的轮询日志（每秒好几条），1 KiB 环形缓冲的头部往往是一条被
+// 截断的 URL —— 那样会把 Cloudflare 的 turnstile 地址当成失败原因展示。
+// 真正的失败由 cmd_login 最后打印（"登录失败: ..."），所以优先取最后一条
+// 带错误语义的非噪音行，退而求其次取最后一条非噪音行。
+func (b *loginStderrBuffer) reason() string {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, line := range strings.Split(string(b.buf), "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			if len(line) > 200 {
-				line = line[:200]
-			}
-			return line
+	buf := string(b.buf)
+	b.mu.Unlock()
+
+	lines := strings.Split(buf, "\n")
+	// candidate 排除探测日志行与"被截断的 URL 碎片"（无包名前缀，是上一行
+	// url=... 被环形缓冲从中间截开后剩下的部分）。
+	candidate := func(line string) bool {
+		if line == "" || loginLogNoise.MatchString(line) {
+			return false
+		}
+		if strings.Contains(line, "登录失败") {
+			return true
+		}
+		return !loginURLFragment.MatchString(line)
+	}
+	best := ""
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if !candidate(line) {
+			continue
+		}
+		if loginErrorHint.MatchString(line) {
+			best = line
 		}
 	}
-	return ""
+	if best == "" {
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(lines[i])
+			if !candidate(line) {
+				continue
+			}
+			best = line
+			break
+		}
+	}
+	return truncateReason(best)
+}
+
+// loginLogNoise 匹配各包的过程性日志行（log.Printf 会带时间戳前缀）。
+// 真正的登录失败走 fmt.Fprintf(os.Stderr, "登录失败: %v")，不带包名前缀。
+var loginLogNoise = regexp.MustCompile(`^(?:\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} )?(?:browserauth|commandcode|opencode|ollama|kimi|deepseek|openpage): `)
+
+var loginErrorHint = regexp.MustCompile(`(?i)(登录失败|失败|错误|无法|超时|error|failed|denied)`)
+
+// loginURLFragment 识别被截断的 URL / 前端资源片段（Turnstile 挑战地址、
+// DevTools 目标 url= 的后半段等），它们没有错误语义，不能当作失败原因。
+var loginURLFragment = regexp.MustCompile(`(?i)(://|turnstile|cdn-cgi|challenge-platform|/api/|\.js\b|\.com/)`)
+
+func truncateReason(line string) string {
+	if len(line) > 200 {
+		return line[:200]
+	}
+	return line
 }
 
 // startLoginJob 启动一次登录并登记作业状态，立即返回（浏览器登录是分钟级交互，
@@ -222,7 +271,7 @@ func (s *Server) startLoginJob(provider, name string) error {
 			s.loginJobs.finish(provider, name, loginJobSucceeded, "")
 			return
 		}
-		reason := stderr.firstLine()
+		reason := stderr.reason()
 		if reason == "" {
 			reason = waitErr.Error()
 		}

@@ -143,12 +143,16 @@ func TestStartLoginJobSuccess(t *testing.T) {
 	}
 }
 
-// TestStartLoginJobFailureCarriesStderrReason 证明失败时把子进程 stderr 首行作为原因。
+// TestStartLoginJobFailureCarriesStderrReason 证明失败原因取的是子进程最后
+// 打印的真实错误，而不是被探测日志截断的 URL 碎片。
 func TestStartLoginJobFailureCarriesStderrReason(t *testing.T) {
 	srv := NewServer(nil)
 	spawner := &stubLoginSpawner{
 		waitErr: errors.New("exit status 1"),
-		stderr:  "\n\r\n登录失败: 凭证验证失败\n其余输出\n",
+		stderr: "2026/11/10 13:35:27 browserauth: DevTools 目标[1] type=page " +
+			"url=https://challenges.cloudflare.com/cdn-cgi/challenge-platform/turnstile?lang=auto\n" +
+			"2026/11/10 13:35:28 commandcode: CDP 连接成功（耗时 2ms，1 次尝试）\n" +
+			"登录失败: 凭证验证失败\n",
 	}
 	srv.spawnLogin = func(provider, name string, stderr io.Writer) (loginProcess, error) {
 		proc, err := spawner.spawn(provider, name, stderr)
@@ -166,6 +170,41 @@ func TestStartLoginJobFailureCarriesStderrReason(t *testing.T) {
 	view := waitForLoginState(t, srv, "commandcode", "CC", loginJobFailed)
 	if got, _ := view["reason"].(string); !strings.Contains(got, "凭证验证失败") {
 		t.Fatalf("reason = %q, want the stderr first line", got)
+	}
+}
+
+// TestLoginStderrReasonIgnoresNoise 证明即使 stderr 只剩探测日志碎片，也不会
+// 把 URL 当成失败原因（退回进程退出错误）。
+func TestLoginStderrReasonIgnoresNoise(t *testing.T) {
+	buf := &loginStderrBuffer{}
+	if _, err := buf.Write([]byte(
+		"latform/h/b/turnstile/f/av0/rch/0t2l8/0x4AAAAAACsMJCI5RCdba9TQ/light/fbE/api/flexible?lang=auto\n" +
+			"2026/11/10 13:35:29 browserauth: 选中页面目标 url=https://commandcode.ai/signin\n")); err != nil {
+		t.Fatal(err)
+	}
+	// 无包名前缀的 URL 碎片不属于登录错误语义，取"最后一条非噪音行"会拿到它；
+	// 但真实场景里它总是出现在被截断的日志行里，因此必须被下面的过滤器挡住。
+	if got := buf.reason(); strings.Contains(got, "turnstile") && !strings.Contains(got, "登录") {
+		t.Fatalf("reason must not surface a truncated provider URL, got %q", got)
+	}
+
+	srv := NewServer(nil)
+	spawner := &stubLoginSpawner{waitErr: errors.New("exit status 1"), stderr: "browserauth: 噪音\n"}
+	srv.spawnLogin = func(provider, name string, stderr io.Writer) (loginProcess, error) {
+		proc, err := spawner.spawn(provider, name, stderr)
+		if err == nil {
+			if _, werr := io.WriteString(stderr, spawner.stderr); werr != nil {
+				t.Fatalf("write stderr: %v", werr)
+			}
+		}
+		return proc, err
+	}
+	if err := srv.startLoginJob("commandcode", "noise"); err != nil {
+		t.Fatalf("startLoginJob: %v", err)
+	}
+	view := waitForLoginState(t, srv, "commandcode", "noise", loginJobFailed)
+	if reason, _ := view["reason"].(string); !strings.Contains(reason, "exit status 1") {
+		t.Fatalf("reason = %q, want the process exit error when stderr is pure noise", reason)
 	}
 }
 

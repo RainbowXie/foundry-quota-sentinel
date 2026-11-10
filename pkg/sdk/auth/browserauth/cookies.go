@@ -148,7 +148,7 @@ func (c *Client) SetCookies(ctx context.Context, cookies []Cookie) error {
 	if _, err := c.Call(ctx, "Storage.setCookies", map[string]any{"cookies": envelope}); err != nil {
 		return fmt.Errorf("注入 cookie 失败（耗时 %s）: %w", time.Since(start).Round(time.Millisecond), err)
 	}
-	log.Printf("browserauth: Storage.setCookies 批量注入成功（%d 个，耗时 %s）", len(envelope), time.Since(start).Round(time.Millisecond))
+	debugf("browserauth: Storage.setCookies 批量注入成功（%d 个，耗时 %s）", len(envelope), time.Since(start).Round(time.Millisecond))
 	return nil
 }
 
@@ -184,7 +184,7 @@ func (c *Client) SetCookiesBestEffort(ctx context.Context, cookies []Cookie) Coo
 			result.Failed = append(result.Failed, cookie.Name)
 			continue
 		}
-		log.Printf("browserauth: 注入 cookie %q 成功（耗时 %s）", cookie.Name, time.Since(start).Round(time.Millisecond))
+		debugf("browserauth: 注入 cookie %q 成功（耗时 %s）", cookie.Name, time.Since(start).Round(time.Millisecond))
 		result.Injected++
 	}
 	return result
