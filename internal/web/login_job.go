@@ -1,0 +1,260 @@
+package web
+
+import (
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+// 登录作业状态。前端据终态收敛卡片：success 立即刷新，failed 展示原因，idle 表示没有作业。
+const (
+	loginJobIdle      = "idle"
+	loginJobRunning   = "running"
+	loginJobSucceeded = "succeeded"
+	loginJobFailed    = "failed"
+
+	// 终态作业只保留一段时间，避免作业表随运行时长无界增长。
+	loginJobRetention     = 15 * time.Minute
+	loginJobMaxPerProvider = 20
+	// 失败原因只取 stderr 的尾部，够定位问题又不把整段日志塞进作业表。
+	loginReasonLimit = 1 << 10
+)
+
+// loginJob 是一次登录子进程的可观测状态。
+// 子进程自己负责校验与落盘，父进程只看退出码与 stderr，因此这里不复制业务语义。
+type loginJob struct {
+	Provider   string
+	Name       string
+	State      string
+	Reason     string
+	StartedAt  time.Time
+	FinishedAt time.Time
+}
+
+// loginJobStore 是进程内的作业表，键为 provider + 账户名。
+// 同一账户的并发登录以最后一次 begin 为准，不做互斥：卡片侧已经禁止重复点击，
+// 服务端再拒绝一次会把"上一次进程卡死"这类情况变成无法重试。
+type loginJobStore struct {
+	mu   sync.Mutex
+	jobs map[string]loginJob
+	now  func() time.Time
+}
+
+func newLoginJobStore() *loginJobStore {
+	return &loginJobStore{jobs: make(map[string]loginJob), now: time.Now}
+}
+
+func loginJobKey(provider, name string) string {
+	return provider + "\x00" + name
+}
+
+func (s *loginJobStore) begin(provider, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked()
+	s.jobs[loginJobKey(provider, name)] = loginJob{
+		Provider:  provider,
+		Name:      name,
+		State:     loginJobRunning,
+		StartedAt: s.now(),
+	}
+}
+
+func (s *loginJobStore) finish(provider, name, state, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job := s.jobs[loginJobKey(provider, name)]
+	job.Provider = provider
+	job.Name = name
+	job.State = state
+	job.Reason = reason
+	if job.StartedAt.IsZero() {
+		job.StartedAt = s.now()
+	}
+	job.FinishedAt = s.now()
+	s.jobs[loginJobKey(provider, name)] = job
+}
+
+func (s *loginJobStore) get(provider, name string) (loginJob, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job, ok := s.jobs[loginJobKey(provider, name)]
+	return job, ok
+}
+
+// pruneLocked 清理过期终态作业，并按 provider 限制条数：running 一律保留。
+func (s *loginJobStore) pruneLocked() {
+	cutoff := s.now().Add(-loginJobRetention)
+	perProvider := make(map[string]int)
+	for key, job := range s.jobs {
+		if job.State == loginJobRunning {
+			perProvider[job.Provider]++
+			continue
+		}
+		if job.FinishedAt.Before(cutoff) {
+			delete(s.jobs, key)
+			continue
+		}
+		perProvider[job.Provider]++
+	}
+	for provider, count := range perProvider {
+		if count <= loginJobMaxPerProvider {
+			continue
+		}
+		// 超出上限时优先丢最早的终态作业；running 不参与淘汰。
+		oldestKey := ""
+		oldest := s.now()
+		matched := 0
+		for key, job := range s.jobs {
+			if job.Provider != provider {
+				continue
+			}
+			if job.State == loginJobRunning {
+				matched++
+				continue
+			}
+			if job.FinishedAt.Before(oldest) || oldestKey == "" {
+				oldest = job.FinishedAt
+				oldestKey = key
+			}
+			matched++
+		}
+		for matched > loginJobMaxPerProvider && oldestKey != "" {
+			delete(s.jobs, oldestKey)
+			matched--
+			oldestKey = ""
+			oldest = s.now()
+			for key, job := range s.jobs {
+				if job.Provider != provider || job.State == loginJobRunning {
+					continue
+				}
+				if job.FinishedAt.Before(oldest) || oldestKey == "" {
+					oldest = job.FinishedAt
+					oldestKey = key
+				}
+			}
+		}
+	}
+}
+
+// loginProcess 是登录子进程的最小接口，*exec.Cmd 天然满足。
+// 抽成接口是为了让作业终态测试用假进程驱动，不依赖平台上的 shell。
+type loginProcess interface {
+	Wait() error
+}
+
+// loginSpawner 启动登录子进程并把它的 stderr 接到给定 writer。
+// 返回时进程必须已经启动。provider 决定子命令（login-opencode 等）。
+type loginSpawner func(provider, name string, stderr io.Writer) (loginProcess, error)
+
+// defaultLoginSpawner 就是既有的行为：跑自己的二进制，子命令 login-<provider>。
+func defaultLoginSpawner(provider, name string, stderr io.Writer) (loginProcess, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"login-" + provider}
+	if name != "" {
+		args = append(args, name)
+	}
+	cmd := exec.Command(exe, args...)
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return cmd, nil
+}
+
+// loginStderrBuffer 只保留最后 loginReasonLimit 字节，读满即丢旧数据。
+// 子进程可能长时间无输出，也可能一次吐很多，因此不能无界缓存。
+type loginStderrBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *loginStderrBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	if len(b.buf) > loginReasonLimit {
+		b.buf = b.buf[len(b.buf)-loginReasonLimit:]
+	}
+	return len(p), nil
+}
+
+// firstLine 取第一行非空文本并截断，作为卡片上可读的失败原因。
+func (b *loginStderrBuffer) firstLine() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, line := range strings.Split(string(b.buf), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			if len(line) > 200 {
+				line = line[:200]
+			}
+			return line
+		}
+	}
+	return ""
+}
+
+// startLoginJob 启动一次登录并登记作业状态，立即返回（浏览器登录是分钟级交互，
+// 不能同步等待）。作业终态由后台 goroutine 收敛。
+func (s *Server) startLoginJob(provider, name string) error {
+	spawn := s.spawnLogin
+	if spawn == nil {
+		spawn = defaultLoginSpawner
+	}
+	stderr := &loginStderrBuffer{}
+	s.loginJobs.begin(provider, name)
+	proc, err := spawn(provider, name, stderr)
+	if err != nil {
+		s.loginJobs.finish(provider, name, loginJobFailed, err.Error())
+		return err
+	}
+	go func() {
+		waitErr := proc.Wait()
+		if waitErr == nil {
+			s.loginJobs.finish(provider, name, loginJobSucceeded, "")
+			return
+		}
+		reason := stderr.firstLine()
+		if reason == "" {
+			reason = waitErr.Error()
+		}
+		s.loginJobs.finish(provider, name, loginJobFailed, reason)
+	}()
+	return nil
+}
+
+// loginJobView 是状态路由的响应体；未知账户返回 idle，绝不冒充 running。
+func (s *Server) loginJobView(provider, name string) map[string]any {
+	job, ok := s.loginJobs.get(provider, name)
+	if !ok {
+		return map[string]any{"state": loginJobIdle}
+	}
+	view := map[string]any{
+		"state":     job.State,
+		"startedAt": job.StartedAt.UTC().Format(time.RFC3339Nano),
+	}
+	if job.Reason != "" {
+		view["reason"] = job.Reason
+	}
+	if !job.FinishedAt.IsZero() {
+		view["finishedAt"] = job.FinishedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return view
+}
+
+// registerLoginStatusRoute 为单个 provider 注册状态查询路由。
+// 五条薄路由共用同一实现，URL 布局与既有 /api/<provider>/... 一致。
+func (s *Server) registerLoginStatusRoute(mux *http.ServeMux, provider string) {
+	mux.HandleFunc("/api/"+provider+"/login/status", func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("name")
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": s.loginJobView(provider, name)})
+	})
+}

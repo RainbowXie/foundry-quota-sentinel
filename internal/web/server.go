@@ -87,10 +87,8 @@ type Server struct {
 	deepseek            *deepseek.DeepSeekQuerier
 	onWinSize           func(w, h int)
 	onDelete            func(provider, name string) error
-	spawnDeepSeekLogin    func(name string) error
-	spawnKimiLogin        func(name string) error
-	spawnCommandCodeLogin func(name string) error
-	spawnOpenCodeLogin    func(name string) error
+	spawnLogin            loginSpawner
+	loginJobs             *loginJobStore
 	spawnOpenPage         func(provider, name, session string) (wait func() error, err error)
 	openHandshakeTimeout  time.Duration
 }
@@ -102,6 +100,7 @@ func NewServer(accounts []Account) *Server {
 		accounts:         accounts,
 		openCodeOrgCache: make(map[string]openCodeOrgEntry),
 		deepseek:         deepseek.NewDeepSeekQuerier(),
+		loginJobs:        newLoginJobStore(),
 	}
 }
 

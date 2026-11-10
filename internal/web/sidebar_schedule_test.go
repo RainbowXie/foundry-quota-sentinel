@@ -250,7 +250,9 @@ vm.runInContext(script, sandbox, { filename: "sidebar.html" });
           console.error("sandbox function missing: " + step.fn);
           process.exit(5);
         }
-        sandbox[step.fn]();
+        // args let a scenario drive account-scoped handlers such as
+        // ccDoLogin(name).
+        sandbox[step.fn].apply(null, step.args || []);
         break;
       case "registryRefresh": {
         const prov = (sandbox.quotaProviders || []).find(
@@ -325,6 +327,7 @@ type schedulerStep struct {
 	URL      string `json:"url,omitempty"`      // endpoint substring for resolve/reject
 	Data     any    `json:"data,omitempty"`     // response payload for resolve
 	Fn       string `json:"fn,omitempty"`       // sandbox function for call
+	Args     []any  `json:"args,omitempty"`     // positional args for call
 	Provider string `json:"provider,omitempty"` // provider type for registryRefresh
 	ID       string `json:"id,omitempty"`       // container id for checkContainer
 	// checkContainer assertions.

@@ -151,7 +151,7 @@ func TestDeepSeekAccountsEndpointEmptyWhenNoAccounts(t *testing.T) {
 // immune to unrelated config saves (window size, other providers).
 func TestDeepSeekLoginSucceedsWithoutRevision(t *testing.T) {
 	srv := NewServer(nil)
-	srv.spawnDeepSeekLogin = func(string) error { return nil }
+	srv.spawnLogin = (&stubLoginSpawner{}).spawn
 
 	r := httptest.NewRequest(http.MethodGet, "/api/deepseek/login?name=work", nil)
 	w := httptest.NewRecorder()
@@ -181,7 +181,7 @@ func TestDeepSeekLoginSucceedsWithoutRevision(t *testing.T) {
 // revision change that will never come.
 func TestDeepSeekLoginReportsSpawnFailure(t *testing.T) {
 	srv := NewServer(nil)
-	srv.spawnDeepSeekLogin = func(string) error { return errors.New("spawn denied") }
+	srv.spawnLogin = (&stubLoginSpawner{startErr: errors.New("spawn denied")}).spawn
 
 	r := httptest.NewRequest(http.MethodGet, "/api/deepseek/login?name=work", nil)
 	w := httptest.NewRecorder()

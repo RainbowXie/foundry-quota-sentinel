@@ -2,8 +2,6 @@ package web
 
 import (
 	"net/http"
-	"os"
-	"os/exec"
 	"sort"
 	"sync"
 
@@ -27,10 +25,10 @@ func (s *Server) registerCommandCodeRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/commandcode", func(w http.ResponseWriter, r *http.Request) {
 		type card struct {
-			Name    string                      `json:"name"`
-			Success bool                        `json:"success"`
-			Quota   *commandcode.QuotaData      `json:"quota,omitempty"`
-			Error   string                      `json:"error,omitempty"`
+			Name    string                 `json:"name"`
+			Success bool                   `json:"success"`
+			Quota   *commandcode.QuotaData `json:"quota,omitempty"`
+			Error   string                 `json:"error,omitempty"`
 		}
 		accs := s.curCommandCode()
 		cards := make([]card, len(accs))
@@ -61,24 +59,11 @@ func (s *Server) registerCommandCodeRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/commandcode/login", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		spawn := s.spawnCommandCodeLogin
-		if spawn == nil {
-			spawn = func(n string) error {
-				exe, err := os.Executable()
-				if err != nil {
-					return err
-				}
-				args := []string{"login-commandcode"}
-				if n != "" {
-					args = append(args, n)
-				}
-				return exec.Command(exe, args...).Start()
-			}
-		}
-		if err := spawn(name); err != nil {
+		if err := s.startLoginJob("commandcode", name); err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true})
 	})
+	s.registerLoginStatusRoute(mux, "commandcode")
 }

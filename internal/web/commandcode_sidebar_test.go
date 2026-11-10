@@ -20,7 +20,7 @@ func TestSidebarCommandCodeRegistered(t *testing.T) {
 		"function fetchCommandCodeCards",
 		"function ccDoLogin",
 		`"/api/commandcode/accounts"`,
-		`"/api/commandcode/login"`,
+		`reloginStatusUrl`,
 		`getElementById("commandCodeCards")`,
 		"commandCodeCards", "commandcode", "CommandCode",
 	} {
@@ -32,9 +32,10 @@ func TestSidebarCommandCodeRegistered(t *testing.T) {
 	if !strings.Contains(s, "fc();") {
 		t.Fatalf("sidebar must invoke fc() in the initial provider polling block")
 	}
-	// ccLogin must route the login-fill through the single-flight wrapper.
-	if !strings.Contains(s, "fc, name, 1000, 250") {
-		t.Fatalf("ccDoLogin must use loginShellPoll with fc, found:\n%s", s)
+	// ccLogin must route re-login through the shared state machine with the
+	// single-flight wrapper fc.
+	if !strings.Contains(s, `relogin("commandcode", name, fc)`) {
+		t.Fatalf("ccDoLogin must call relogin(\"commandcode\", name, fc)")
 	}
 }
 
@@ -82,32 +83,71 @@ func TestSidebarCommandCodeShellFirstAndFill(t *testing.T) {
 	}
 }
 
-// TestSidebarCommandCodeLoginPollAccountAppearThenFill proves ccDoLogin
-// fills through fc() only when the account lands, and the fill is the
-// single-flight wrapper.
-func TestSidebarCommandCodeLoginPollAccountAppearThenFill(t *testing.T) {
+// TestSidebarCommandCodeReloginLoadingThenConverges proves the re-login
+// contract end to end in the harness: the click paints a loading card for
+// that account immediately, and the login job's succeeded state converges
+// the card to fresh quota without waiting for the 30s periodic refresh.
+func TestSidebarCommandCodeReloginLoadingThenConverges(t *testing.T) {
 	obs := runSchedulerScenario(t, []schedulerStep{
 		{Op: "advance", Ms: 0},
-		// Login for account B: shell poll starts; no B yet.
-		{Op: "call", Fn: "ccDoLogin"},
-		{Op: "advance", Ms: 0},
-		{Op: "resolve", URL: "api/commandcode/login"}, // login POST returns success
-		{Op: "advance", Ms: 0},
-		// B appears in the shell endpoint now.
-		{Op: "setShellData", URL: "/api/commandcode/accounts", Data: []map[string]any{
-			{"name": "B", "pending": true},
+		// Initial fill: account CC renders with real quota.
+		{Op: "resolve", URL: "api/commandcode", Data: map[string]any{
+			"success": true,
+			"data": []map[string]any{
+				{"name": "CC", "success": true, "quota": map[string]any{
+					"rolling": map[string]any{"status": "ok", "usage_percent": 13, "reset_in_sec": 10120},
+				}},
+			},
 		}},
-		{Op: "advance", Ms: 1000}, // next poll tick sees B
+		{Op: "advance", Ms: 0},
+		// Re-login for CC.
+		{Op: "call", Fn: "ccDoLogin", Args: []any{"CC"}},
+		{Op: "advance", Ms: 0},
+		// The login POST is issued once and the card is already loading.
+		{Op: "resolve", URL: "api/commandcode/login"},
+		// First status poll tick (1s later) opens the status request.
+		{Op: "advance", Ms: 1000},
+		// Login job reports success (no quota fields involved).
+		{Op: "resolve", URL: "api/commandcode/login/status", Data: map[string]any{
+			"success": true,
+			"data":    map[string]any{"state": "succeeded"},
+		}},
+		{Op: "advance", Ms: 1000},
+		// Convergence triggers an immediate refresh; answer it.
+		{Op: "resolve", URL: "api/commandcode", Data: map[string]any{
+			"success": true,
+			"data": []map[string]any{
+				{"name": "CC", "success": true, "quota": map[string]any{
+					"rolling": map[string]any{"status": "ok", "usage_percent": 55, "reset_in_sec": 60},
+				}},
+			},
+		}},
+		{Op: "advance", Ms: 0},
 	})
-	// After B appears, the fill must fire /api/commandcode once.
-	times := startsOf(obs, "/api/commandcode")
-	if len(times) != 1 {
-		t.Fatalf("login fill must fetch /api/commandcode once, got %d at %v", len(times), times)
+
+	if n := len(startsOf(obs, "/api/commandcode/login")); n != 1 {
+		t.Fatalf("re-login must start exactly one login flow, got %d", n)
 	}
-	// The shell endpoint must be polled (appearance detection).
-	shellTimes := startsOf(obs, "/api/commandcode/accounts")
-	if len(shellTimes) < 2 {
-		t.Fatalf("login poll must hit /api/commandcode/accounts repeatedly, got %v", shellTimes)
+	// Some container write must show CC as 加载中 (the in-flight card).
+	var sawLoading bool
+	for _, w := range obs.ContainerWrites {
+		if w.ID == "commandCodeCards" && strings.Contains(w.HTML, `data-name="CC"`) &&
+			strings.Contains(w.HTML, "加载中") {
+			sawLoading = true
+		}
+	}
+	if !sawLoading {
+		t.Fatal("clicking re-login must render an in-flight card for CC")
+	}
+	// The final write must be the fresh quota, not the old 13% value.
+	var last string
+	for _, w := range obs.ContainerWrites {
+		if w.ID == "commandCodeCards" {
+			last = w.HTML
+		}
+	}
+	if !strings.Contains(last, "55") || strings.Contains(last, "加载中") {
+		t.Fatalf("card must converge to the fresh quota, html = %q", last)
 	}
 }
 

@@ -163,13 +163,15 @@ func TestKimiAccountsEndpointEmptyWhenNoAccounts(t *testing.T) {
 func TestKimiLoginEndpointSpawnsSubprocess(t *testing.T) {
 	srv := NewServer(nil)
 	spawned := false
-	srv.spawnKimiLogin = func(name string) error {
+	srv.spawnLogin = (&stubLoginSpawner{after: func(provider, name string) {
+		if provider != "kimi" {
+			t.Fatalf("spawn provider = %q, want kimi", provider)
+		}
 		if name != "work" {
 			t.Fatalf("spawn called with name %q, want work", name)
 		}
 		spawned = true
-		return nil
-	}
+	}}).spawn
 
 	r := httptest.NewRequest(http.MethodGet, "/api/kimi/login?name=work", nil)
 	w := httptest.NewRecorder()
@@ -194,7 +196,7 @@ func TestKimiLoginEndpointSpawnsSubprocess(t *testing.T) {
 // success=false with an error.
 func TestKimiLoginReportsSpawnFailure(t *testing.T) {
 	srv := NewServer(nil)
-	srv.spawnKimiLogin = func(string) error { return errors.New("spawn denied") }
+	srv.spawnLogin = (&stubLoginSpawner{startErr: errors.New("spawn denied")}).spawn
 
 	r := httptest.NewRequest(http.MethodGet, "/api/kimi/login?name=work", nil)
 	w := httptest.NewRecorder()

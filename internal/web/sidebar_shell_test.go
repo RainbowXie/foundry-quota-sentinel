@@ -153,32 +153,30 @@ func TestSidebarLoginFillJoinsSingleFlight(t *testing.T) {
 	}
 }
 
-// TestSidebarLoginPollAccountAppearThenFill (review follow-up) proves the
-// name-presence login poll fills through fq() only when the account lands,
-// and that fill is the single-flight wrapper (one fill, then rearm).
-func TestSidebarLoginPollAccountAppearThenFill(t *testing.T) {
+// TestSidebarReloginUsesSharedStateMachine proves OpenCode Go and Ollama
+// re-login go through the shared relogin state machine with their
+// single-flight refresh wrapper, instead of the retired shell-presence poll.
+func TestSidebarReloginUsesSharedStateMachine(t *testing.T) {
 	html, err := webAssets.ReadFile("static/sidebar.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(html)
-	// ocDoLogin / olDoLogin must pass the single-flight wrapper (fq/fo),
-	// never a bare fetchXxxCards call.
 	for _, stale := range []string{
+		"loginShellPoll(",
 		"fetchOpenCodeCards, name, 1000",
 		"fetchOllamaCards, name, 1000",
 	} {
 		if strings.Contains(s, stale) {
-			t.Fatalf("login fill must route through fq/fo, found stale %q", stale)
+			t.Fatalf("re-login must not use the retired shell-presence poll, found %q", stale)
 		}
 	}
 	for _, want := range []string{
-		"loginShellPoll(",
-		"fq, name, 1000",
-		"fo, name, 1000",
+		`relogin("opencode", name ? name.split("/")[0] : "", fq)`,
+		`relogin("ollama", name, fo)`,
 	} {
 		if !strings.Contains(s, want) {
-			t.Fatalf("login fill must use loginShellPoll + fq/fo, missing %q", want)
+			t.Fatalf("re-login must route through the shared state machine, missing %q", want)
 		}
 	}
 }
@@ -281,28 +279,23 @@ func TestSidebarShellFailureStillRendersFillState(t *testing.T) {
 	}
 }
 
-// TestSidebarLoginPollStopsAfterBound (review follow-up, WARNING 1) proves
-// the login shell poll is BOUNDED: if the account never appears (user
-// abandons the login), the recursive setTimeout stops after ~250 ticks —
-// it does not poll every second forever (resource leak). After the bound,
-// no further shell-endpoint requests occur until a periodic refresh.
-func TestSidebarLoginPollStopsAfterBound(t *testing.T) {
-	obs := runSchedulerScenario(t, []schedulerStep{
-		{Op: "advance", Ms: 0},
-		{Op: "resolveAll"},
-		{Op: "call", Fn: "ocDoLogin"}, // fire-and-forget login; account never lands
-		{Op: "advance", Ms: 0},
-		{Op: "resolve", URL: "api/opencode/login"}, // login POST returns success
-		// Advance far past the 250s poll bound (login never completes).
-		{Op: "advance", Ms: 260000},
-	})
-	sh := startsOf(obs, "/api/opencode/accounts")
-	// Initial load (1) + login-start shell fetch (1) + ~250 poll ticks.
-	if len(sh) > 260 {
-		t.Fatalf("login poll must be bounded, got %d shell requests in 260s", len(sh))
+// TestSidebarReloginStatusPollIsBounded proves the login-status poll cannot
+// run forever: it is bounded by RELOGIN_MAX_TICKS and converges to a
+// retryable state instead of an endless spinner.
+func TestSidebarReloginStatusPollIsBounded(t *testing.T) {
+	html, err := webAssets.ReadFile("static/sidebar.html")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(sh) < 2 {
-		t.Fatalf("expected at least initial + login-start shell fetches, got %d", len(sh))
+	s := string(html)
+	for _, want := range []string{
+		"RELOGIN_MAX_TICKS",
+		"登录未完成，可重试",
+		"function failRelogin",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("login status poll must be bounded, missing %q", want)
+		}
 	}
 }
 

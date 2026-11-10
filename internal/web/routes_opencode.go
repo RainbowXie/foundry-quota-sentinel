@@ -3,8 +3,6 @@ package web
 import (
 	"errors"
 	"net/http"
-	"os"
-	"os/exec"
 	"sort"
 	"sync"
 	"time"
@@ -174,24 +172,11 @@ func (s *Server) registerOpenCodeRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/opencode/login", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		spawn := s.spawnOpenCodeLogin
-		if spawn == nil {
-			spawn = func(n string) error {
-				exe, err := os.Executable()
-				if err != nil {
-					return err
-				}
-				args := []string{"login-opencode"}
-				if n != "" {
-					args = append(args, n)
-				}
-				return exec.Command(exe, args...).Start()
-			}
-		}
-		if err := spawn(name); err != nil {
+		if err := s.startLoginJob("opencode", name); err != nil {
 			writeJSON(w, 200, map[string]any{"success": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, 200, map[string]any{"success": true})
 	})
+	s.registerLoginStatusRoute(mux, "opencode")
 }

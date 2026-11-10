@@ -109,7 +109,7 @@ func (e *errNoLeak) Error() string { return e.s }
 // success on a successful spawn and success=false on spawn failure.
 func TestCommandCodeLoginEndpointSpawn(t *testing.T) {
 	srv := NewServer(nil)
-	srv.spawnCommandCodeLogin = func(name string) error { return nil }
+	srv.spawnLogin = (&stubLoginSpawner{}).spawn
 	r := httptest.NewRequest(http.MethodGet, "/api/commandcode/login?name=MyCC", nil)
 	w := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, r)
@@ -124,7 +124,7 @@ func TestCommandCodeLoginEndpointSpawn(t *testing.T) {
 	}
 
 	srv2 := NewServer(nil)
-	srv2.spawnCommandCodeLogin = func(name string) error { return &errNoLeak{"spawn failed"} }
+	srv2.spawnLogin = (&stubLoginSpawner{startErr: &errNoLeak{"spawn failed"}}).spawn
 	r2 := httptest.NewRequest(http.MethodGet, "/api/commandcode/login", nil)
 	w2 := httptest.NewRecorder()
 	srv2.Handler().ServeHTTP(w2, r2)

@@ -2,8 +2,6 @@ package web
 
 import (
 	"net/http"
-	"os"
-	"os/exec"
 	"sort"
 	"sync"
 
@@ -13,10 +11,10 @@ import (
 func (s *Server) registerOllamaRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/ollama", func(w http.ResponseWriter, r *http.Request) {
 		type card struct {
-			Name    string             `json:"name"`
-			Success bool               `json:"success"`
-			Quota   *ollama.QuotaData  `json:"quota,omitempty"`
-			Error   string             `json:"error,omitempty"`
+			Name    string            `json:"name"`
+			Success bool              `json:"success"`
+			Quota   *ollama.QuotaData `json:"quota,omitempty"`
+			Error   string            `json:"error,omitempty"`
 		}
 		accs := s.curOllama()
 		cards := make([]card, len(accs))
@@ -60,19 +58,11 @@ func (s *Server) registerOllamaRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/ollama/login", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		exe, err := os.Executable()
-		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
-			return
-		}
-		args := []string{"login-ollama"}
-		if name != "" {
-			args = append(args, name)
-		}
-		if err := exec.Command(exe, args...).Start(); err != nil {
+		if err := s.startLoginJob("ollama", name); err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true})
 	})
+	s.registerLoginStatusRoute(mux, "ollama")
 }

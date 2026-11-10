@@ -62,7 +62,7 @@ func TestKimiSecretAuditAcrossAllBoundaries(t *testing.T) {
 	check("accounts", w.Body.String())
 
 	// /api/kimi/login spawn response.
-	srv.spawnKimiLogin = func(string) error { return nil }
+	srv.spawnLogin = (&stubLoginSpawner{}).spawn
 	r = httptest.NewRequest(http.MethodGet, "/api/kimi/login?name=work", nil)
 	w = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, r)

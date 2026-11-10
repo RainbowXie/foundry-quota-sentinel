@@ -2,8 +2,6 @@ package web
 
 import (
 	"net/http"
-	"os"
-	"os/exec"
 	"sort"
 	"sync"
 	"time"
@@ -38,11 +36,11 @@ func (s *Server) registerDeepSeekRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/deepseek", func(w http.ResponseWriter, r *http.Request) {
 		type card struct {
-			Name    string                     `json:"name"`
-			Success bool                       `json:"success"`
-			Summary *deepseek.DeepSeekSummary  `json:"summary,omitempty"`
+			Name    string                        `json:"name"`
+			Success bool                          `json:"success"`
+			Summary *deepseek.DeepSeekSummary     `json:"summary,omitempty"`
 			Models  []deepseek.DeepSeekModelUsage `json:"models,omitempty"`
-			Error   string                     `json:"error,omitempty"`
+			Error   string                        `json:"error,omitempty"`
 		}
 		accs := s.curDeepSeek()
 		cards := make([]card, len(accs))
@@ -79,24 +77,11 @@ func (s *Server) registerDeepSeekRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/deepseek/login", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		spawn := s.spawnDeepSeekLogin
-		if spawn == nil {
-			spawn = func(n string) error {
-				exe, err := os.Executable()
-				if err != nil {
-					return err
-				}
-				args := []string{"login-deepseek"}
-				if n != "" {
-					args = append(args, n)
-				}
-				return exec.Command(exe, args...).Start()
-			}
-		}
-		if err := spawn(name); err != nil {
+		if err := s.startLoginJob("deepseek", name); err != nil {
 			writeJSON(w, 200, map[string]any{"success": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, 200, map[string]any{"success": true})
 	})
+	s.registerLoginStatusRoute(mux, "deepseek")
 }

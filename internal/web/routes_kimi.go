@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
-	"os/exec"
 	"sort"
 	"sync"
 
@@ -30,10 +28,10 @@ func (s *Server) registerKimiRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/kimi", func(w http.ResponseWriter, r *http.Request) {
 		type card struct {
-			Name    string               `json:"name"`
-			Success bool                 `json:"success"`
+			Name    string              `json:"name"`
+			Success bool                `json:"success"`
 			Quota   *kimi.KimiQuotaData `json:"quota,omitempty"`
-			Error   string               `json:"error,omitempty"`
+			Error   string              `json:"error,omitempty"`
 		}
 		accs := s.curKimi()
 		cards := make([]card, len(accs))
@@ -99,24 +97,11 @@ func (s *Server) registerKimiRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/kimi/login", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		spawn := s.spawnKimiLogin
-		if spawn == nil {
-			spawn = func(n string) error {
-				exe, err := os.Executable()
-				if err != nil {
-					return err
-				}
-				args := []string{"login-kimi"}
-				if n != "" {
-					args = append(args, n)
-				}
-				return exec.Command(exe, args...).Start()
-			}
-		}
-		if err := spawn(name); err != nil {
+		if err := s.startLoginJob("kimi", name); err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true})
 	})
+	s.registerLoginStatusRoute(mux, "kimi")
 }

@@ -15,61 +15,32 @@ func TestSidebarDoesNotRenderProviderEmptyStateCards(t *testing.T) {
 	}
 }
 
-// TestSidebarDeepSeekLoginDoesNotGuessWithFixedTimeout proves the
-// DeepSeek login flow observes config completion via dsLoginPoll
-// instead of guessing the login is done after a fixed setTimeout(fd,
-// 1500). A fixed delay either fires too early (account not saved yet
-// → no card) or too late (card appears long after the browser
-// closed), which is the "card appears too slowly" symptom.
-func TestSidebarDeepSeekLoginDoesNotGuessWithFixedTimeout(t *testing.T) {
+// TestSidebarDeepSeekLoginUsesLoginJobStatus proves the DeepSeek login
+// converges on the shared login job status instead of a fixed timeout or a
+// credential/generation heuristic, so a same-token re-login still converges
+// and a cancelled login surfaces a reason instead of a silent 5 minute wait.
+func TestSidebarDeepSeekLoginUsesLoginJobStatus(t *testing.T) {
 	html, err := webAssets.ReadFile("static/sidebar.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(html), "setTimeout(fd, 1500)") {
-		t.Fatal("DeepSeek login must poll /api/deepseek/accounts, not guess with setTimeout(fd, 1500)")
+	s := string(html)
+	for _, want := range []string{
+		`relogin("deepseek", name, fd)`,
+		"function pollReloginStatus",
+		"reloginStatusUrl",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("DeepSeek re-login must converge on the login job status, missing %q", want)
+		}
 	}
-	if !strings.Contains(string(html), "dsLoginPoll") {
-		t.Fatal("DeepSeek login must use dsLoginPoll to observe config completion")
+	for _, stale := range []string{"dsLoginPoll", "setTimeout(fd, 1500)", "preGeneration"} {
+		if strings.Contains(s, stale) {
+			t.Fatalf("DeepSeek re-login must not rely on %q any more", stale)
+		}
 	}
-	if !strings.Contains(string(html), "/api/deepseek/accounts") {
-		t.Fatal("DeepSeek login must poll the fast /api/deepseek/accounts endpoint")
-	}
-}
-
-// TestSidebarDeepSeekLoginDetectsReLoginByGeneration proves the
-// DeepSeek login completion poll keys off the TARGET account's
-// per-account GENERATION, not a token fingerprint or a global config
-// revision. DeepSeek may return the same long-lived token on a re-login
-// (Cookie/WebStore refreshed), so a fingerprint would not change and
-// the poll would wait 5 minutes without refreshing. Generation bumps
-// on every successful login save regardless of token value, and is
-// untouched by window-size / other-provider saves. The login must not
-// start when the accounts endpoint reports success=false (no baseline
-// could be established). The login fetch catch must surface an error,
-// not fall back to a poll with an empty baseline.
-func TestSidebarDeepSeekLoginDetectsReLoginByGeneration(t *testing.T) {
-	html, err := webAssets.ReadFile("static/sidebar.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(html), "generation") {
-		t.Fatal("DeepSeek login must capture and compare a per-account generation to detect re-login")
-	}
-	if !strings.Contains(string(html), "preGeneration") {
-		t.Fatal("DeepSeek login poll must hold a pre-login generation and wait for it to change")
-	}
-	if strings.Contains(string(html), "dsLoginPoll(name, 0)") {
-		t.Fatal("DeepSeek login fetch catch must surface an error, not fall back to dsLoginPoll(name, 0)")
-	}
-	if strings.Contains(string(html), "dsLoginPoll(name,0)") {
-		t.Fatal("DeepSeek login fetch catch must surface an error, not fall back to dsLoginPoll(name,0)")
-	}
-	if !strings.Contains(string(html), ".success") {
-		t.Fatal("DeepSeek login must check the login response success flag (handle spawn failure)")
-	}
-	if !strings.Contains(string(html), "账户状态不可用，登录未启动") {
-		t.Fatal("DeepSeek login must NOT start when /api/deepseek/accounts reports success=false")
+	if !strings.Contains(s, "无法启动登录") {
+		t.Fatal("a login that cannot start must surface a reason instead of polling forever")
 	}
 }
 
@@ -132,22 +103,21 @@ func TestSidebarRendersKimiCardsWithoutBooster(t *testing.T) {
 	}
 }
 
-// TestSidebarKimiLoginPollsGeneration (task 5.5) proves the Kimi login
-// completion poll keys off the per-account generation (like DeepSeek), not a
-// fixed timeout.
-func TestSidebarKimiLoginPollsGeneration(t *testing.T) {
+// TestSidebarKimiLoginUsesLoginJobStatus proves the Kimi re-login converges
+// on the shared login job status rather than the completion generation.
+func TestSidebarKimiLoginUsesLoginJobStatus(t *testing.T) {
 	html, err := webAssets.ReadFile("static/sidebar.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(html)
-	if !strings.Contains(s, "kimiLoginPoll") {
-		t.Fatal("Kimi login must use kimiLoginPoll to observe config completion")
+	if !strings.Contains(s, `relogin("kimi", name, fk)`) {
+		t.Fatal("Kimi re-login must go through the shared relogin state machine with fk")
 	}
-	if !strings.Contains(s, "/api/kimi/accounts") {
-		t.Fatal("Kimi login must poll the fast /api/kimi/accounts endpoint")
+	if strings.Contains(s, "kimiLoginPoll") {
+		t.Fatal("Kimi re-login must not poll the generation counter any more")
 	}
 	if strings.Contains(s, "setTimeout(fk, 1500)") {
-		t.Fatal("Kimi login must poll /api/kimi/accounts, not guess with setTimeout(fk, 1500)")
+		t.Fatal("Kimi login must not guess completion with a fixed timeout")
 	}
 }

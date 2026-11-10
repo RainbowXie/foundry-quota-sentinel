@@ -1717,6 +1717,225 @@
                 };
             }
 
+            /* ===== Re-login in-flight state (shared by every provider) =====
+
+               点「重新登录」后卡片必须立刻进入进行中状态，并且在该账户的
+               登录作业结束前不被旧凭据的结果覆盖。
+
+               为什么不能沿用旧的收敛判定：
+               - 用"账户是否出现在 /accounts"判定，对已存在账户首次轮询就
+                 为真，会把卡片立刻打回旧错误（这就是"点了没动静"）。
+               - 用"完成代数是否变化"判定，登录被取消或失败时永远不变，
+                 只能静默等约 5 分钟，且拿不到失败原因。
+               作业终态（running / succeeded / failed）是唯一能同时覆盖
+               "同一凭据重登录"与"失败原因可读"的信号。 */
+            var RELOGIN_POLL_MS = 1000;
+            var RELOGIN_MAX_TICKS = 600; // 约 10 分钟
+            var reloginBusy = {};        // provider -> { accountName: { ticks } }
+            var reloginFailure = {};     // provider -> { accountName: reason }
+            var providerContainers = {
+                opencode: "accountCards",
+                ollama: "ollamaCards",
+                kimi: "kimiCards",
+                commandcode: "commandCodeCards",
+                deepseek: "dsCards",
+            };
+            var providerLabels = {
+                opencode: "OpenCode Go",
+                ollama: "Ollama",
+                kimi: "Kimi Code",
+                commandcode: "CommandCode",
+                deepseek: "DeepSeek",
+            };
+            var reloginActionClass = {
+                opencode: "ocLogin",
+                ollama: "olLogin",
+                kimi: "kimiLogin",
+                commandcode: "ccLogin",
+                deepseek: "dsLogin",
+            };
+            // providerLastFill: provider -> { arr } —— 最后一次真实填充的数据，
+            // 点击重新登录时用它原地重绘容器，使进行中卡片一帧内出现而不必
+            // 先发一次配额请求。
+            var providerLastFill = {};
+            function providerBusyMap(provider) {
+                if (!reloginBusy[provider]) reloginBusy[provider] = {};
+                return reloginBusy[provider];
+            }
+            function providerFailureMap(provider) {
+                if (!reloginFailure[provider]) reloginFailure[provider] = {};
+                return reloginFailure[provider];
+            }
+            function isReloginBusy(provider, name) {
+                return !!providerBusyMap(provider)[name];
+            }
+            function reloginStatusUrl(provider, name) {
+                return "/api/" + provider + "/login/status?name=" + encodeURIComponent(name);
+            }
+            function busyCardHTML(provider, name) {
+                var label = providerLabels[provider] || provider;
+                if (provider === "deepseek") {
+                    return '<div class=bc data-prov=deepseek data-name="' + qesc(name) +
+                        '"><div class=bc-r><span class=ctype>DeepSeek</span><span class=cname>' +
+                        qesc(name) + '</span></div><div class=bc-d>登录中…</div></div>';
+                }
+                return renderQuotaCard(shellView(provider, label, name));
+            }
+            function reloginErrorCardHTML(provider, name, reason) {
+                var label = providerLabels[provider] || provider;
+                if (provider === "deepseek") {
+                    return '<div class=bc data-prov=deepseek data-name="' + qesc(name) +
+                        '"><div class=bc-r><span class=ctype>DeepSeek</span><span class=cname>' +
+                        qesc(name) + '</span></div><div class=bc-d style=color:var(--red)>' +
+                        qesc(reason) + '</div><div class=bc-d><span class=dsLogin data-name="' +
+                        qesc(name) +
+                        '" style="cursor:pointer;color:var(--text-sec)">重新登录</span></div></div>';
+                }
+                return renderQuotaCard({
+                    provider: provider,
+                    providerLabel: label,
+                    accountName: name,
+                    success: false,
+                    error: reason,
+                    errorAction: {
+                        label: "重新登录",
+                        class: reloginActionClass[provider] || "",
+                    },
+                });
+            }
+            // reloginCardHTML 返回该账户的覆盖卡片（进行中 / 失败），没有则返回空串。
+            function reloginCardHTML(provider, name) {
+                if (isReloginBusy(provider, name)) return busyCardHTML(provider, name);
+                var reason = providerFailureMap(provider)[name];
+                if (reason) return reloginErrorCardHTML(provider, name, reason);
+                return "";
+            }
+            // reloginOverrideCardsHTML 为不在最新列表里的账户补卡（新增账户场景）。
+            function reloginOverrideCardsHTML(provider, present) {
+                var seen = {};
+                (present || []).forEach(function (n) {
+                    if (n) seen[n] = true;
+                });
+                var names = Object.keys(providerBusyMap(provider));
+                Object.keys(providerFailureMap(provider)).forEach(function (n) {
+                    if (names.indexOf(n) < 0) names.push(n);
+                });
+                var h = "";
+                names.forEach(function (n) {
+                    if (seen[n]) return;
+                    h += reloginCardHTML(provider, n);
+                });
+                return h;
+            }
+            // accountCardsHTML 渲染某个 provider 的卡片列表：进行中/失败账户用
+            // 覆盖卡片，其余用各自的卡片适配器。
+            function accountCardsHTML(provider, label, list, cardFn, fromFill) {
+                var h = "";
+                var names = [];
+                (list || []).forEach(function (a) {
+                    if (!a || !a.name) return;
+                    // 只有真实填充才能清掉失败覆盖：重绘用的是缓存数据，
+                    // 用旧数据判定"已成功"会把刚写入的失败原因立刻抹掉。
+                    if (fromFill && a.success) delete providerFailureMap(provider)[a.name];
+                    names.push(a.name);
+                    h += reloginCardHTML(provider, a.name) || cardFn(a);
+                });
+                return h + reloginOverrideCardsHTML(provider, names);
+            }
+            function providerCardsHTML(provider, list, fromFill) {
+                providerLastFill[provider] = { arr: list || [] };
+                if (provider === "deepseek") return deepseekCardsHTML(list, fromFill);
+                var cardFn = ccard;
+                if (provider === "opencode") cardFn = acard;
+                else if (provider === "ollama") cardFn = olcard;
+                else if (provider === "kimi") cardFn = kcard;
+                return accountCardsHTML(
+                    provider, providerLabels[provider] || provider, list, cardFn, fromFill);
+            }
+            // repaintProvider 用缓存的数据原地重绘容器（不发起任何请求）。
+            function repaintProvider(provider) {
+                var cache = providerLastFill[provider];
+                var containerId = providerContainers[provider];
+                if (!cache || !containerId) return;
+                var box = document.getElementById(containerId);
+                if (!box) return;
+                var html = providerCardsHTML(provider, cache.arr);
+                box.innerHTML = html;
+                if (provider === "deepseek") {
+                    try {
+                        dsRenderCharts(cache.arr);
+                    } catch (e) {
+                        // 图表重建失败只影响可视化，不影响卡片状态收敛。
+                    }
+                }
+            }
+            // relogin 是五个 provider 共用的重新登录入口：写进行中 → 起登录 →
+            // 轮询作业终态 → 收敛。重复点击直接返回。
+            function relogin(provider, name, refreshFn) {
+                if (!name) return; // 名称是作业键，没有名称无法与卡片对应
+                if (isReloginBusy(provider, name)) return;
+                delete providerFailureMap(provider)[name];
+                providerBusyMap(provider)[name] = { ticks: 0 };
+                repaintProvider(provider);
+                fetch(
+                    "/api/" + provider + "/login?name=" + encodeURIComponent(name),
+                )
+                    .then(function (r) {
+                        return r.json();
+                    })
+                    .then(function (r) {
+                        if (!r || !r.success) {
+                            failRelogin(provider, name, refreshFn, (r && r.error) || "无法启动登录");
+                            return;
+                        }
+                        pollReloginStatus(provider, name, refreshFn);
+                    })
+                    .catch(function () {
+                        failRelogin(provider, name, refreshFn, "无法启动登录");
+                    });
+            }
+            function failRelogin(provider, name, refreshFn, reason) {
+                delete providerBusyMap(provider)[name];
+                providerFailureMap(provider)[name] = reason || "登录失败";
+                repaintProvider(provider);
+                // 再拉一次真实配额：若旧凭据仍然可用，这次成功填充会自动
+                // 清掉失败覆盖，卡片回到正常状态。
+                if (refreshFn) refreshFn();
+            }
+            function pollReloginStatus(provider, name, refreshFn) {
+                function tick() {
+                    var busy = providerBusyMap(provider)[name];
+                    if (!busy) return;
+                    if (busy.ticks++ >= RELOGIN_MAX_TICKS) {
+                        failRelogin(provider, name, refreshFn, "登录未完成，可重试");
+                        return;
+                    }
+                    fetch(reloginStatusUrl(provider, name))
+                        .then(function (r) {
+                            return r.json();
+                        })
+                        .then(function (r) {
+                            var data = (r && r.data) || {};
+                            if (data.state === "succeeded") {
+                                delete providerBusyMap(provider)[name];
+                                delete providerFailureMap(provider)[name];
+                                repaintProvider(provider);
+                                if (refreshFn) refreshFn();
+                                return;
+                            }
+                            if (data.state === "failed") {
+                                failRelogin(provider, name, refreshFn, data.reason || "登录失败");
+                                return;
+                            }
+                            setTimeout(tick, RELOGIN_POLL_MS);
+                        })
+                        .catch(function () {
+                            setTimeout(tick, RELOGIN_POLL_MS);
+                        });
+                }
+                setTimeout(tick, RELOGIN_POLL_MS);
+            }
+
             // renderProviderShells renders one shell card per account into
             // the given container element id, sorted by name (server already
             // sorts; this is defensive). Empty account list clears the box.
@@ -1801,11 +2020,8 @@
                 try {
                     var r = await (await fetch("/api/accounts")).json();
                     if (!r.success) throw new Error(r.error || "failed");
-                    var h = "";
-                    (r.data || []).forEach(function (a) {
-                        h += acard(a);
-                    });
-                    document.getElementById("accountCards").innerHTML = h;
+                    document.getElementById("accountCards").innerHTML =
+                        providerCardsHTML("opencode", r.data, true);
                     // A successful fill means the container now holds real
                     // data: future shells are suppressed (stale-while-refresh).
                     // An EMPTY account list is not data — the container stays
@@ -1845,12 +2061,8 @@
                 try {
                     var r = await (await fetch("/api/ollama")).json();
                     if (!r.success) throw new Error(r.error || "failed");
-                    var arr = r.data || [];
-                    var h = "";
-                    arr.forEach(function (a) {
-                        h += olcard(a);
-                    });
-                    document.getElementById("ollamaCards").innerHTML = h;
+                    document.getElementById("ollamaCards").innerHTML =
+                        providerCardsHTML("ollama", r.data, true);
                     markContainerData("ollama", (r.data || []).length > 0);
                 } catch (e) {
                     if (!containerHasData["ollama"]) {
@@ -1882,12 +2094,8 @@
                 try {
                     var r = await (await fetch("/api/kimi")).json();
                     if (!r.success) throw new Error(r.error || "failed");
-                    var arr = r.data || [];
-                    var h = "";
-                    arr.forEach(function (a) {
-                        h += kcard(a);
-                    });
-                    document.getElementById("kimiCards").innerHTML = h;
+                    document.getElementById("kimiCards").innerHTML =
+                        providerCardsHTML("kimi", r.data, true);
                     markContainerData("kimi", (r.data || []).length > 0);
                 } catch (e) {
                     if (!containerHasData["kimi"]) {
@@ -1919,12 +2127,8 @@
                 try {
                     var r = await (await fetch("/api/commandcode")).json();
                     if (!r.success) throw new Error(r.error || "failed");
-                    var arr = r.data || [];
-                    var h = "";
-                    arr.forEach(function (a) {
-                        h += ccard(a);
-                    });
-                    document.getElementById("commandCodeCards").innerHTML = h;
+                    document.getElementById("commandCodeCards").innerHTML =
+                        providerCardsHTML("commandcode", r.data, true);
                     markContainerData("commandcode", (r.data || []).length > 0);
                 } catch (e) {
                     if (!containerHasData["commandcode"]) {
@@ -1939,73 +2143,10 @@
                 });
             }
             function ccDoLogin(name) {
-                fetch(
-                    "/api/commandcode/login" +
-                        (name ? "?name=" + encodeURIComponent(name) : ""),
-                )
-                    .then(function () {
-                        // Same shell-first + fill pattern as OpenCode;
-                        // fill is fc() (single-flight wrapper) so the
-                        // account-appear fill joins a busy periodic
-                        // refresh instead of duplicating it.
-                        // 250×1s ≈ 5min, aligned with dsLoginPoll.
-                        return loginShellPoll(
-                            function () {
-                                return shellFetchForPoll(
-                                    "/api/commandcode/accounts",
-                                    "commandCodeCards", "commandcode", "CommandCode", name);
-                            },
-                            fc, name, 1000, 250);
-                    })
-                    .catch(function () {});
+                relogin("commandcode", name, fc);
             }
             function kimiDoLogin(name) {
-                fetch(
-                    "/api/kimi/accounts" +
-                        (name ? "?name=" + encodeURIComponent(name) : ""),
-                )
-                    .then(function (r) { return r.json(); })
-                    .then(function (r) {
-                        if (!r || !r.success) {
-                            alert("账户状态不可用，登录未启动");
-                            return;
-                        }
-                        var pre = {};
-                        (r.data || []).forEach(function (a) {
-                            if (a.name === name) pre.gen = a.generation;
-                        });
-                        fetch(
-                            "/api/kimi/login?name=" + encodeURIComponent(name),
-                        )
-                            .then(function (rr) { return rr.json(); })
-                            .then(function (rr) {
-                                if (!rr || !rr.success) {
-                                    alert((rr && rr.error) || "登录启动失败");
-                                    return;
-                                }
-                                kimiLoginPoll(name, pre.gen);
-                            });
-                    });
-            }
-            function kimiLoginPoll(name, preGen) {
-                var tries = 0;
-                function tick() {
-                    fetch("/api/kimi/accounts")
-                        .then(function (r) { return r.json(); })
-                        .then(function (r) {
-                            if (!r || !r.success) return;
-                            var done = (r.data || []).some(function (a) {
-                                return a.name === name && preGen !== undefined && a.generation !== preGen;
-                            });
-                            if (done) {
-                                fk();
-                                return;
-                            }
-                            if (tries++ < 200) setTimeout(tick, 1500);
-                        })
-                        .catch(function () {});
-                }
-                tick();
+                relogin("kimi", name, fk);
             }
             /* deepseek cards */
             /* deepseek echarts 堆叠柱（官网同款：三档蓝 + 圆角顶 + 日期在下柱往上 + tooltip） */
@@ -2160,6 +2301,75 @@
                     });
                 });
             }
+            // dsCardHTML 渲染单个 DeepSeek 账户卡片（含图表占位）。
+            // 抽成函数是为了让重新登录的进行中/失败卡片能原地重绘而不必
+            // 重新请求配额，同时保持既有 DeepSeek 卡片样式不变。
+            function dsCardHTML(c, idx) {
+                var h =
+                    '<div class=bc data-prov=deepseek data-name="' +
+                    qesc(c.name) +
+                    '">';
+                h +=
+                    "<div class=bc-r><span class=ctype>DeepSeek</span><span class=cname>" +
+                    qesc(c.name) +
+                    (c.success
+                        ? ""
+                        : ' <span style="color:var(--red);font-size:9px">离线</span>') +
+                    "</span></div>";
+                if (!c.success) {
+                    h +=
+                        "<div class=bc-d style=color:var(--red)>" +
+                        qesc(c.error || "查询失败") +
+                        "</div>";
+                    h +=
+                        '<div class=bc-d><span class=dsLogin data-name="' +
+                        qesc(c.name) +
+                        '" style="cursor:pointer;color:var(--text-sec)">重新登录</span></div>';
+                } else {
+                    var s = c.summary || {};
+                    h +=
+                        "<div class=bc-r><span class=bl>余额</span><span class=bv>" +
+                        (s.balance || 0).toFixed(2) +
+                        " <span style=font-size:10px;color:var(--text-sec)>" +
+                        (s.currency || "") +
+                        "</span></span></div>";
+                    var ms = c.models || [];
+                    if (!ms.length) {
+                        h += "<div class=emp>本月暂无用量</div>";
+                    }
+                    ms.forEach(function (m, midx) {
+                        var mt = (m.days || []).reduce(function (s, d) {
+                            return s + (d.total || 0);
+                        }, 0);
+                        h +=
+                            '<div style="margin-top:8px;display:flex;align-items:baseline;justify-content:space-between;gap:8px"><span style="font-size:10px;color:var(--text-sec)">' +
+                            qesc(m.model) +
+                            '</span><span style="display:flex;align-items:baseline;gap:6px"><span style="font-size:10px;color:var(--text-sec)">Tokens</span><span style="font-size:10px;color:var(--text)">' +
+                            mt.toLocaleString() +
+                            "</span></span></div>";
+                        h +=
+                            "<div id=dsc" +
+                            idx +
+                            "_" +
+                            midx +
+                            ' style="height:130px"></div>';
+                    });
+                }
+                return h + "</div>";
+            }
+            // deepseekCardsHTML 渲染整列 DeepSeek 卡片，并对进行中/失败账户
+            // 使用覆盖卡片（重新登录反馈在同一容器里生效）。
+            function deepseekCardsHTML(list, fromFill) {
+                var h = "";
+                var names = [];
+                (list || []).forEach(function (c, idx) {
+                    if (!c || !c.name) return;
+                    if (fromFill && c.success) delete providerFailureMap("deepseek")[c.name];
+                    names.push(c.name);
+                    h += reloginCardHTML("deepseek", c.name) || dsCardHTML(c, idx);
+                });
+                return h + reloginOverrideCardsHTML("deepseek", names);
+            }
             async function fetchDeepSeekCards() {
                 try {
                     var r = await (await fetch("/api/deepseek")).json();
@@ -2176,61 +2386,7 @@
                         box.innerHTML = "";
                         return;
                     }
-                    var h = "";
-                    arr.forEach(function (c, idx) {
-                        h +=
-                            '<div class=bc data-prov=deepseek data-name="' +
-                            qesc(c.name) +
-                            '">';
-                        h +=
-                            "<div class=bc-r><span class=ctype>DeepSeek</span><span class=cname>" +
-                            qesc(c.name) +
-                            (c.success
-                                ? ""
-                                : ' <span style="color:var(--red);font-size:9px">离线</span>') +
-                            "</span></div>";
-                        if (!c.success) {
-                            h +=
-                                "<div class=bc-d style=color:var(--red)>" +
-                                qesc(c.error || "查询失败") +
-                                "</div>";
-                            h +=
-                                '<div class=bc-d><span class=dsLogin data-name="' +
-                                qesc(c.name) +
-                                '" style="cursor:pointer;color:var(--text-sec)">重新登录</span></div>';
-                        } else {
-                            var s = c.summary || {};
-                            h +=
-                                "<div class=bc-r><span class=bl>余额</span><span class=bv>" +
-                                (s.balance || 0).toFixed(2) +
-                                " <span style=font-size:10px;color:var(--text-sec)>" +
-                                (s.currency || "") +
-                                "</span></span></div>";
-                            var ms = c.models || [];
-                            if (!ms.length) {
-                                h += "<div class=emp>本月暂无用量</div>";
-                            }
-                            ms.forEach(function (m, midx) {
-                                var mt = (m.days || []).reduce(function (s, d) {
-                                    return s + (d.total || 0);
-                                }, 0);
-                                h +=
-                                    '<div style="margin-top:8px;display:flex;align-items:baseline;justify-content:space-between;gap:8px"><span style="font-size:10px;color:var(--text-sec)">' +
-                                    qesc(m.model) +
-                                    '</span><span style="display:flex;align-items:baseline;gap:6px"><span style="font-size:10px;color:var(--text-sec)">Tokens</span><span style="font-size:10px;color:var(--text)">' +
-                                    mt.toLocaleString() +
-                                    "</span></span></div>";
-                                h +=
-                                    "<div id=dsc" +
-                                    idx +
-                                    "_" +
-                                    midx +
-                                    ' style="height:130px"></div>';
-                            });
-                        }
-                        h += "</div>";
-                    });
-                    box.innerHTML = h;
+                    box.innerHTML = providerCardsHTML("deepseek", arr, true);
                     dsRenderCharts(arr);
                 } catch (e) {
                     document.getElementById("dsCards").innerHTML =
@@ -2241,130 +2397,7 @@
                 return scheduleProviderRefresh("deepseek", fetchDeepSeekCards);
             }
             function dsDoLogin(name) {
-                // Capture the target account's pre-login GENERATION from
-                // /api/deepseek/accounts BEFORE starting the login. A
-                // token-derived signal cannot detect a same-token re-login
-                // (DeepSeek may return the same long-lived token while
-                // Cookie/WebStore is refreshed), so the poll would wait 5
-                // minutes and never refresh. Generation bumps on every
-                // successful login save regardless of the token value, and
-                // is untouched by window-size / other-provider saves, so
-                // only a real save of THIS account completes the poll.
-                fetch("/api/deepseek/accounts")
-                    .then(function (r) { return r.json(); })
-                    .then(function (acctR) {
-                        // If the accounts endpoint reports failure, DO NOT
-                        // start the login: we cannot establish a pre-login
-                        // generation baseline, so a poll could not tell a
-                        // real completion from a stale state. Surface the
-                        // error instead.
-                        if (!acctR || !acctR.success) {
-                            var box = document.getElementById("dsCards");
-                            if (box) {
-                                box.innerHTML =
-                                    '<div class=er>账户状态不可用，登录未启动</div>';
-                            }
-                            return;
-                        }
-                        var preGeneration = -1;
-                        var found = false;
-                        (acctR.data || []).forEach(function (c) {
-                            if (c.name === name) {
-                                found = true;
-                                preGeneration = c.generation || 0;
-                            }
-                        });
-                        // preGeneration -1 means the account does not exist
-                        // yet; a new login (generation becomes 1) completes.
-                        if (!found) {
-                            preGeneration = -1;
-                        }
-                        return fetch(
-                            "/api/deepseek/login" +
-                                (name ? "?name=" + encodeURIComponent(name) : ""),
-                        )
-                            .then(function (r) { return r.json(); })
-                            .then(function (r) {
-                                // Handle spawn failure: the login subprocess
-                                // could not start, so no generation change
-                                // will ever come. Surface the error instead
-                                // of polling forever. Do NOT fall back to a
-                                // poll with an empty baseline: that would
-                                // let the first poll falsely complete.
-                                if (!r || !r.success) {
-                                    var box = document.getElementById("dsCards");
-                                    if (box) {
-                                        box.innerHTML =
-                                            '<div class=er>' +
-                                            qesc((r && r.error) || "无法启动登录") +
-                                            "</div>";
-                                    }
-                                    return;
-                                }
-                                dsLoginPoll(name, preGeneration);
-                            });
-                    })
-                    .catch(function () {
-                        // Network/accounts fetch failure is a real error;
-                        // surface it rather than starting a login without a
-                        // baseline that would false-complete.
-                        var box = document.getElementById("dsCards");
-                        if (box) {
-                            box.innerHTML =
-                                '<div class=er>无法读取账户状态，登录未启动</div>';
-                        }
-                    });
-            }
-            // dsLoginPoll watches /api/deepseek/accounts after a login is
-            // kicked off. Completion is detected by the TARGET account's
-            // per-account GENERATION changing from the pre-login value —
-            // NOT by name presence or a global revision. A same-token
-            // re-login still bumps generation, so it completes. A
-            // window-size save or another provider's save does not
-            // change this account's generation, so it cannot
-            // falsely complete the poll. Once the generation changes (or
-            // the account first appears) we render a loading shell and fire
-            // the data fetch (fd). A cancel/failure never writes this
-            // account so the generation never changes and no ghost card
-            // appears; the poll stops after ~5 min (the login browser's own
-            // context deadline).
-            function dsLoginPoll(name, preGeneration) {
-                var tries = 0;
-                var maxTries = 250; // ~5 min at 1.2s
-                function tick() {
-                    fetch("/api/deepseek/accounts")
-                        .then(function (r) { return r.json(); })
-                        .then(function (r) {
-                            if (!r || !r.success) { schedule(); return; }
-                            var arr = r.data || [];
-                            var gen = -1;
-                            var hit = false;
-                            arr.forEach(function (c) {
-                                if (c.name === name) {
-                                    hit = true;
-                                    gen = c.generation || 0;
-                                }
-                            });
-                            // Complete only when the account is present AND
-                            // its generation differs from the pre-login
-                            // value. A new account had preGeneration -1, so
-                            // any generation >= 1 completes; a re-login bumps
-                            // generation even when the token is unchanged.
-                            if (hit && gen !== preGeneration) {
-                                dsRenderShells(arr);
-                                fd();
-                                return;
-                            }
-                            schedule();
-                        })
-                        .catch(function () { schedule(); });
-                }
-                function schedule() {
-                    tries++;
-                    if (tries >= maxTries) return;
-                    setTimeout(tick, 1200);
-                }
-                tick();
+                relogin("deepseek", name, fd);
             }
             // dsRenderShells draws loading card shells for every account in
             // config so the new card is visible immediately, before the
@@ -2388,96 +2421,12 @@
                 });
                 box.innerHTML = h;
             }
-            // loginShellPoll polls a provider's shell endpoint until the
-            // named account appears (name-presence; OpenCode/Ollama have no
-            // generation counter), then renders all shells immediately and
-            // triggers the single-flight fill (fillFn is the provider's
-            // fq/fo wrapper). A cancelled/failed login never writes the
-            // account, so no ghost shell can appear. The shell fetch itself
-            // is a local config read (no quota request); only the fill fires
-            // once the account is confirmed present. The poll is BOUNDED
-            // (maxTries × interval, ~5min at 1s, aligned with DeepSeek's
-            // dsLoginPoll): a login browser can stay open for minutes, but
-            // if the user abandons the login the recursive setTimeout must
-            // stop — otherwise it polls every second forever (resource
-            // leak). After the window expires, the periodic 30s refresh
-            // picks up the account if it eventually lands.
-            function loginShellPoll(shellFn, fillFn, name, interval, maxTries) {
-                var tries = 0;
-                function tick() {
-                    shellFn().then(function (present) {
-                        if (present) {
-                            return fillFn();
-                        }
-                        if (tries++ < maxTries) setTimeout(tick, interval);
-                    }).catch(function () {
-                        // Transient shell fetch error: keep polling within
-                        // the bound.
-                        if (tries++ < maxTries) setTimeout(tick, interval);
-                    });
-                }
-                tick();
-            }
-            // shellFetchForPoll fetches the provider shell list, renders the
-            // shells, and resolves true when the named account is present.
-            function shellFetchForPoll(shellUrl, containerId, provider, providerLabel, name) {
-                return fetch(shellUrl)
-                    .then(function (r) { return r.json(); })
-                    .then(function (r) {
-                        if (!r || !r.success) return false;
-                        var arr = r.data || [];
-                        renderProviderShells(containerId, provider, providerLabel, arr);
-                        for (var i = 0; i < arr.length; i++) {
-                            if (arr[i] && arr[i].name === name) return true;
-                        }
-                        return false;
-                    })
-                    .catch(function () { return false; });
-            }
             function ocDoLogin(name) {
-                var loginName = name ? name.split("/")[0] : "";
-                fetch(
-                    "/api/opencode/login" +
-                        (loginName ? "?name=" + encodeURIComponent(loginName) : ""),
-                )
-                    .then(function () {
-                        // card-shell-first-async-load: render the new
-                        // account's shell the moment it lands in config (no
-                        // quota request), then the fill replaces it. Poll
-                        // until the account appears so no ghost card shows
-                        // on a failed login. The fill is fq() — the
-                        // scheduleProviderRefresh wrapper — so it joins any
-                        // in-flight periodic refresh (single-flight) and
-                        // rearms the 30s deadline from its settlement.
-                        // 250×1s ≈ 5min, aligned with dsLoginPoll.
-                        return loginShellPoll(
-                            function () {
-                                return shellFetchForPoll(
-                                    "/api/opencode/accounts",
-                                    "accountCards", "opencode", "OpenCode Go", name);
-                            },
-                            fq, name, 1000, 250);
-                    })
-                    .catch(function () {});
+                // 重登录与新增账户共用同一状态机：进行中 → 作业终态 → 收敛。
+                relogin("opencode", name ? name.split("/")[0] : "", fq);
             }
             function olDoLogin(name) {
-                fetch(
-                    "/api/ollama/login" +
-                        (name ? "?name=" + encodeURIComponent(name) : ""),
-                ).then(function () {
-                    // Same shell-first + fill pattern as OpenCode; fill is
-                    // fo() (single-flight wrapper), so the account-appear
-                    // fill joins a busy periodic refresh instead of
-                    // duplicating it. 250×1s ≈ 5min, aligned with
-                    // dsLoginPoll.
-                    return loginShellPoll(
-                        function () {
-                            return shellFetchForPoll(
-                                "/api/ollama/accounts",
-                                "ollamaCards", "ollama", "Ollama", name);
-                        },
-                        fo, name, 1000, 250);
-                });
+                relogin("ollama", name, fo);
             }
             document
                 .getElementById("accountCards")
