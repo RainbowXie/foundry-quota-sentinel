@@ -51,13 +51,23 @@ func cmdLoginCommandCode() {
 		name = strings.TrimSpace(os.Args[2])
 	}
 	fmt.Println("正在打开 CommandCode 登录窗口，请登录后进入你的用量页…")
+	// 验证只看"凭据能不能用"，不看额度能不能解析：计划过期/字段漂移不应把
+	// 一次成功登录判成失败。真实错误另存下来，否则卡片只能看到笼统的验证失败。
+	var validateErr error
 	validate := func(cookie, userName string) bool {
 		q := &commandcode.CommandCodeQuerier{Cookie: cookie, UserName: userName}
-		_, err := q.FetchQuota()
-		return err == nil
+		if err := q.VerifyCredential(); err != nil {
+			validateErr = err
+			return false
+		}
+		return true
 	}
 	cookie, userName, err := auth.RunCommandCodeLogin(validate)
 	if err != nil {
+		if validateErr != nil {
+			fmt.Fprintf(os.Stderr, "登录失败: %v\n", validateErr)
+			os.Exit(1)
+		}
 		fmt.Fprintf(os.Stderr, "登录失败: %v\n", err)
 		os.Exit(1)
 	}

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -53,6 +54,30 @@ func (q *CommandCodeQuerier) FetchQuota() (*QuotaData, error) {
 		return nil, err
 	}
 	return ParseCommandCodeQuota(creditsBody, subsBody, time.Now())
+}
+
+// VerifyCredential 只确认会话凭据可用（登录态请求返回 200 且是 JSON），
+// 不要求额度字段可解析。
+//
+// 登录流程靠它判定"登录是否成功"：计划过期、planId 未登记、窗口字段变更
+// 都只是额度读不出来，不该反过来把凭据判成无效——那会导致用户明明登录成功
+// 却永远存不进去（旧实现用 FetchQuota() 做验证，就是这个后果）。
+func (q *CommandCodeQuerier) VerifyCredential() error {
+	if err := q.validate(); err != nil {
+		return err
+	}
+	client := q.Client
+	if client == nil {
+		client = &http.Client{Timeout: commandCodeRequestTimeout}
+	}
+	body, err := q.getJSON(client, "/internal/billing/credits")
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(strings.TrimSpace(body), "{") {
+		return fmt.Errorf("commandcode API 返回非 JSON 响应")
+	}
+	return nil
 }
 
 func (q *CommandCodeQuerier) validate() error {

@@ -212,3 +212,36 @@ func TestParseCommandCodeQuotaExhaustedResetAtIsLegal(t *testing.T) {
 		t.Fatalf("weekly resetInSec = %d, want > 0", got.Weekly.ResetInSec)
 	}
 }
+
+// TestVerifyCredentialIgnoresUnparseableQuota proves the login validation only
+// checks that the session works. A lapsed/unknown plan makes the quota
+// unparseable, and that must NOT reject an otherwise valid credential.
+func TestVerifyCredentialIgnoresUnparseableQuota(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/billing/credits":
+			// 200，但额度字段缺失：额度读不出来，凭据本身是好的。
+			fmt.Fprint(w, `{"credits":{"monthlyCredits":0}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	q := &CommandCodeQuerier{Cookie: "session_token=x", Client: srv.Client(), BaseURL: srv.URL}
+	if err := q.VerifyCredential(); err != nil {
+		t.Fatalf("VerifyCredential must accept a working session even if quota is unparseable: %v", err)
+	}
+	if _, err := q.FetchQuota(); err == nil {
+		t.Fatal("FetchQuota is expected to fail on this body (windowLimits missing); it is the parse path, not the credential path")
+	}
+
+	unauthorized := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer unauthorized.Close()
+	q2 := &CommandCodeQuerier{Cookie: "session_token=x", Client: unauthorized.Client(), BaseURL: unauthorized.URL}
+	if err := q2.VerifyCredential(); err == nil {
+		t.Fatal("VerifyCredential must reject a 401")
+	}
+}
