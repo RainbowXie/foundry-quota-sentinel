@@ -31,6 +31,7 @@
                 --red: #ef4444;
                 --amber: #f59e0b;
                 --bs-sec: rgba(0, 0, 0, 0.03);
+                --qspin-track: rgba(0, 0, 0, 0.12);
                 --fl-on-bg: rgba(255, 255, 255, 0.8);
                 --mdot-bg: #22c55e;
                 --mdot-sh: rgba(34, 197, 94, 0.3);
@@ -66,6 +67,7 @@
                 --red: #ff3366;
                 --amber: #ff8800;
                 --bs-sec: rgba(0, 255, 136, 0.03);
+                --qspin-track: rgba(255, 255, 255, 0.16);
                 --fl-on-bg: rgba(0, 255, 136, 0.06);
                 --mdot-bg: #00ff88;
                 --mdot-sh: rgba(0, 255, 136, 0.4);
@@ -396,6 +398,30 @@
                 min-width: 18px;
                 text-align: right;
                 font-feature-settings: "tnum";
+            }
+            /* 加载行：占位状态没有百分比/时间，右端改成一个转圈并贴住行尾，
+               否则占位符会紧贴标签、右侧留白，看起来像排版错位。 */
+            .qr.qr-load .qlstatus {
+                margin-left: auto;
+                display: flex;
+                align-items: center;
+                gap: 5px;
+                font-size: 9px;
+                color: var(--text-sec);
+            }
+            .qspin {
+                display: inline-block;
+                width: 12px;
+                height: 12px;
+                border-radius: 50%;
+                border: 2px solid var(--qspin-track);
+                border-top-color: var(--accent);
+                animation: qspin 0.8s linear infinite;
+            }
+            @keyframes qspin {
+                to {
+                    transform: rotate(360deg);
+                }
             }
             /* today - now has enough width */
             .tg {
@@ -1329,8 +1355,14 @@
                 var pct = row.percent;
                 var finite = typeof pct === "number" && isFinite(pct);
                 if (!finite) {
-                    // Missing/invalid data row placeholder
-                    return '<div class="qr"><span class="ql">' + label + '</span><span class="qtm">—</span></div>';
+                    // 两种占位要分开：加载行显示转圈（表示"正在取"），数据缺失行
+                    // 显示破折号（表示"没有这个值"）。两者都贴住行尾，否则占位符
+                    // 会缩在标签后面、右侧留一大片空白，看起来像排版错位。
+                    var mark = row.loading
+                        ? '<span class="qspin"></span>'
+                        : "—";
+                    return '<div class="qr qr-load"><span class="ql">' + label +
+                        '</span><span class="qlstatus">' + mark + '</span></div>';
                 }
                 var tone = row.tone || "";
                 var w = bg(pct);
@@ -1712,6 +1744,7 @@
                         {
                             label: "加载中",
                             percent: null, // placeholder row: no valid percent
+                            loading: true,
                         },
                     ],
                 };
@@ -1777,9 +1810,13 @@
                 if (provider === "deepseek") {
                     return '<div class=bc data-prov=deepseek data-name="' + qesc(name) +
                         '"><div class=bc-r><span class=ctype>DeepSeek</span><span class=cname>' +
-                        qesc(name) + '</span></div><div class=bc-d>登录中…</div></div>';
+                        qesc(name) +
+                        '</span></div><div class=bc-d style="display:flex;align-items:center;gap:5px">' +
+                        '<span class=qspin></span>登录中…</div></div>';
                 }
-                return renderQuotaCard(shellView(provider, label, name));
+                var view = shellView(provider, label, name);
+                view.rows = [{ label: "登录中", percent: null, loading: true }];
+                return renderQuotaCard(view);
             }
             function reloginErrorCardHTML(provider, name, reason) {
                 var label = providerLabels[provider] || provider;

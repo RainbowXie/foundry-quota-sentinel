@@ -128,11 +128,11 @@ func TestSidebarCommandCodeReloginLoadingThenConverges(t *testing.T) {
 	if n := len(startsOf(obs, "/api/commandcode/login")); n != 1 {
 		t.Fatalf("re-login must start exactly one login flow, got %d", n)
 	}
-	// Some container write must show CC as 加载中 (the in-flight card).
+	// Some container write must show CC with the in-flight spinner.
 	var sawLoading bool
 	for _, w := range obs.ContainerWrites {
 		if w.ID == "commandCodeCards" && strings.Contains(w.HTML, `data-name="CC"`) &&
-			strings.Contains(w.HTML, "加载中") {
+			strings.Contains(w.HTML, "qspin") {
 			sawLoading = true
 		}
 	}
@@ -146,7 +146,7 @@ func TestSidebarCommandCodeReloginLoadingThenConverges(t *testing.T) {
 			last = w.HTML
 		}
 	}
-	if !strings.Contains(last, "55") || strings.Contains(last, "加载中") {
+	if !strings.Contains(last, "55") || strings.Contains(last, "qspin") {
 		t.Fatalf("card must converge to the fresh quota, html = %q", last)
 	}
 }

@@ -52,7 +52,7 @@ func TestReloginKeepsBusyCardAcrossPeriodicRefresh(t *testing.T) {
 	busyAt := -1
 	for i, w := range obs.ContainerWrites {
 		if w.ID == "commandCodeCards" && strings.Contains(w.HTML, `data-name="CC"`) &&
-			strings.Contains(w.HTML, "加载中") {
+			strings.Contains(w.HTML, "qspin") {
 			busyAt = i
 			break
 		}
@@ -64,7 +64,7 @@ func TestReloginKeepsBusyCardAcrossPeriodicRefresh(t *testing.T) {
 		if w.ID != "commandCodeCards" {
 			continue
 		}
-		if strings.Contains(w.HTML, `data-name="CC"`) && !strings.Contains(w.HTML, "加载中") {
+		if strings.Contains(w.HTML, `data-name="CC"`) && !strings.Contains(w.HTML, "qspin") {
 			t.Fatalf("in-flight account repainted with credential-derived data, html = %q", w.HTML)
 		}
 	}
@@ -92,7 +92,7 @@ func TestReloginFailureShowsReasonAndAction(t *testing.T) {
 	if !strings.Contains(last, "ccLogin") {
 		t.Fatalf("failed job must keep the re-login action, html = %q", last)
 	}
-	if strings.Contains(last, "加载中") {
+	if strings.Contains(last, "qspin") {
 		t.Fatalf("failed job must leave the loading state, html = %q", last)
 	}
 }
@@ -129,7 +129,7 @@ func TestReloginStartFailureConvergesImmediately(t *testing.T) {
 	if !strings.Contains(last, "exec denied") {
 		t.Fatalf("start failure must surface its reason, html = %q", last)
 	}
-	if strings.Contains(last, "加载中") {
+	if strings.Contains(last, "qspin") {
 		t.Fatalf("start failure must not leave a spinner, html = %q", last)
 	}
 	// 没有作业轮询：启动失败不该继续打状态端点。
