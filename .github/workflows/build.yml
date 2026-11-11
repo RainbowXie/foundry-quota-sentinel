@@ -10,6 +10,7 @@ on:
 jobs:
   build:
     name: build (${{ matrix.os }})
+    timeout-minutes: 25
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -33,9 +34,17 @@ jobs:
 
       - name: Install Linux deps
         if: runner.os == 'Linux'
+        # GitHub 的 Ubuntu runner 偶发在 apt 镜像上挂死（实测 >13 分钟不返回，
+        # job 默认超时是 6 小时）。这里给每次 apt 加硬超时 + 重试，让它要么在
+        # 几分钟内装完，要么快速失败后重跑，而不是把 release 卡住一晚。
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev
+          for attempt in 1 2 3; do
+            if sudo timeout 300 apt-get update -o Acquire::Retries=2; then break; fi
+            echo "apt-get update 第 $attempt 次失败，重试"
+            sleep 10
+          done
+          sudo timeout 600 apt-get install -y --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.0-dev
 
       - name: Build
         env:
@@ -51,6 +60,7 @@ jobs:
   # 两套 webkit ABI 的 .deb：4.0（老发行版）/ 4.1（新发行版），apt 安装自动拉依赖
   linux-deb:
     name: deb (webkit ${{ matrix.webkit }})
+    timeout-minutes: 25
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -77,8 +87,13 @@ jobs:
 
       - name: Install deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev ${{ matrix.dev }}
+          for attempt in 1 2 3; do
+            if sudo timeout 300 apt-get update -o Acquire::Retries=2; then break; fi
+            echo "apt-get update 第 $attempt 次失败，重试"
+            sleep 10
+          done
+          sudo timeout 600 apt-get install -y --no-install-recommends \
+            libgtk-3-dev ${{ matrix.dev }}
 
       - name: Build (webkit ${{ matrix.webkit }})
         env:
@@ -106,6 +121,7 @@ jobs:
   # 便携版：纯 Go 静态二进制，零 webkit 依赖，任何 Linux 直接跑（浏览器打开面板）
   linux-portable:
     name: portable (static)
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
