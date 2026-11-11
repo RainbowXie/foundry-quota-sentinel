@@ -121,3 +121,41 @@ func TestSidebarKimiLoginUsesLoginJobStatus(t *testing.T) {
 		t.Fatal("Kimi login must not guess completion with a fixed timeout")
 	}
 }
+
+// TestSidebarOpenPageErrorIsAToastNotACard proves an open-page failure is shown
+// in the fixed toast host, never injected into a provider card container.
+// The old code appended it to dsCards: it rendered like an account card,
+// then the next refresh wiped it — the "card appears then disappears" bug.
+func TestSidebarOpenPageErrorIsAToastNotACard(t *testing.T) {
+	html, err := webAssets.ReadFile("static/sidebar.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(html)
+	start := strings.Index(s, "function openPageError(")
+	if start < 0 {
+		t.Fatal("openPageError handler missing")
+	}
+	end := strings.Index(s[start:], "\n            }")
+	if end < 0 {
+		t.Fatal("openPageError body not terminated")
+	}
+	body := s[start : start+end]
+	if strings.Contains(body, "dsCards") {
+		t.Fatalf("openPageError must not render into a provider card container, got:\n%s", body)
+	}
+	for _, want := range []string{"optoastHost", "optoast", "data-openpage-error"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("openPageError must use the toast host, missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		`id="optoastHost"`,
+		".optoast-host {",
+		".optoast {",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("sidebar missing toast markup/style %q", want)
+		}
+	}
+}

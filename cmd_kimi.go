@@ -19,23 +19,7 @@ func kimiEnvelopeHeaders(env *kimi.KimiAuthEnvelope) map[string]string {
 	if env == nil {
 		return nil
 	}
-	f2h := map[string]string{
-		"cookie":          "cookie",
-		"x_msh_device_id": "x-msh-device-id",
-		"x_traffic_id":    "x-traffic-id",
-		"x_msh_platform":  "x-msh-platform",
-		"x_msh_version":   "x-msh-version",
-		"x_language":      "x-language",
-		"r_timezone":      "r-timezone",
-		"user_agent":      "user-agent",
-	}
-	out := map[string]string{}
-	for field, header := range f2h {
-		if v, ok := env.Field(field); ok && v != "" {
-			out[header] = v
-		}
-	}
-	return out
+	return env.HTTPHeaders()
 }
 
 func cmdQuotaKimi() {

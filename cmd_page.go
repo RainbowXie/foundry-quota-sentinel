@@ -208,13 +208,12 @@ func cmdOpenPage() {
 			pageErr(fmt.Sprintf("Ollama 账户页浏览器不可用: %v", err))
 		}
 	case "kimi":
-		envJSON, err := kimiReplayEnvelope(name)
-		if err != nil {
-			pageErr(err.Error())
-		}
 		auth.KimiPageRotationSave = kimiPageRotationSaver(name)
-		url := "https://www.kimi.com/membership/subscription?tab=quota"
-		if err := auth.RunKimiPage(url, envJSON); err != nil {
+		// 浏览器先起窗口，凭据（含一次网络 token 预检）在窗口出现后再取，
+		// 否则用户会先盯着一个没反应的界面等代理/网络往返。
+		if err := auth.RunKimiPageWithPrepare(auth.KimiMembershipURL(), func() (string, error) {
+			return kimiReplayEnvelope(name)
+		}); err != nil {
 			pageErr(fmt.Sprintf("Kimi 账户页浏览器不可用: %v", err))
 		}
 	case "commandcode":

@@ -47,7 +47,7 @@ func (c *fakeCommandCodeCDP) PageURL(context.Context, ...string) (string, error)
 	return c.pageURL, nil
 }
 func (c *fakeCommandCodeCDP) SetCookies(context.Context, []browserauth.Cookie) error { return nil }
-func (c *fakeCommandCodeCDP) Navigate(context.Context, string) error                { return nil }
+func (c *fakeCommandCodeCDP) Navigate(context.Context, string) error                 { return nil }
 func (c *fakeCommandCodeCDP) Close() error {
 	c.closed = true
 	return nil

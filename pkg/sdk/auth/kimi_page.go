@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -14,17 +15,35 @@ import (
 	"foundry-quota-sentinel/pkg/sdk/providers/kimi"
 )
 
+// KimiMembershipURL 返回账户页应打开的地址（当前为 Kimi 迁移后的路径）。
+func KimiMembershipURL() string { return kimiMembershipURL }
+
 // RunKimiPage 打开 Kimi 会员订阅页并回放鉴权状态，同时启动页面内 Token 自动轮换监听。
 func RunKimiPage(pageURL, envelopeJSON string) error {
+	return RunKimiPageWithPrepare(pageURL, func() (string, error) { return envelopeJSON, nil })
+}
+
+// RunKimiPageWithPrepare 先启动浏览器（窗口立刻出现），再执行 prepare 取凭据。
+//
+// 打开账户页前的 token 预检要走一次网络（经由本地代理时冷连接可达数秒），放在
+// 浏览器启动之前会让用户以为"点了没反应"，所以顺序必须反过来：窗口先行，
+// 取凭据随后，两者都在导航之前完成。
+func RunKimiPageWithPrepare(pageURL string, prepare func() (string, error)) error {
 	if err := validateKimiPageURL(pageURL); err != nil {
-		return err
-	}
-	var env kimi.KimiAuthEnvelope
-	if err := env.Decode([]byte(envelopeJSON)); err != nil {
 		return err
 	}
 	browser, err := launchKimiBrowser(context.Background(), "about:blank")
 	if err != nil {
+		return err
+	}
+	envelopeJSON, err := prepare()
+	if err != nil {
+		_ = browser.Close()
+		return err
+	}
+	var env kimi.KimiAuthEnvelope
+	if err := env.Decode([]byte(envelopeJSON)); err != nil {
+		_ = browser.Close()
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -74,11 +93,17 @@ func runKimiPage(ctx context.Context, browser kimiLoginBrowser, pageURL string, 
 		return failAndWait(fmt.Errorf("打开 Kimi 账户页失败: %w", err))
 	}
 	log.Printf("kimi: 导航已发送（loader %s）", loader)
+	// 先给页面一个很短的窗口"自己"发出受保护请求（老版页面会这样做）；新版会员页
+	// 不再主动发这个 XHR，窗口结束后用页面内显式探针复核，避免误报鉴权失败。
 	if err := kimiWaitForAuthDecision(ctx, cdp, events, loader, kimiSettleTimeout); err != nil {
 		if !isKimiExpectedTimeout(err) {
 			return failAndWait(fmt.Errorf("等待 Kimi 账户页鉴权决定失败: %w", err))
 		}
-		return failAndWait(fmt.Errorf("Kimi 账户页未观测到受保护接口响应（鉴权未通过），请重新登录"))
+		log.Printf("kimi: 页面未主动发出受保护请求，开始显式探针校验")
+		if perr := kimiProbeMembershipStats(ctx, env); perr != nil {
+			return failAndWait(fmt.Errorf("Kimi 账户页鉴权校验未通过（%v），请重新登录", perr))
+		}
+		log.Printf("kimi: 页面未主动发出受保护请求，显式探针校验通过")
 	}
 
 	postURL, _ := cdp.PageURL(ctx, kimiHost)
@@ -287,6 +312,47 @@ func kimiStorageRestoreScript(env *kimi.KimiAuthEnvelope) string {
 		`}}catch(e){}})();`
 }
 
+// kimiDebugf 由 FQS_KIMI_DEBUG 控制：Kimi 页面鉴权判定的过程日志。
+// 默认关闭，避免把页面轮询日志写进登录/打开账户页的 stderr（那里的内容会
+// 被上层当作失败原因解析）。
+var kimiDebugf = func(format string, args ...any) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("FQS_KIMI_DEBUG"))) {
+	case "1", "true", "yes", "on":
+		log.Printf(format, args...)
+	}
+}
+
+func isKimiHostURL(u string) bool {
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return false
+	}
+	return parsed.Scheme == "https" && parsed.Host == kimiHost
+}
+
+// kimiProbeMembershipStats 用已回放的凭据直接打一次受保护接口，作为
+// "登录态可用"的判定依据。
+//
+// 为什么不在页面里 fetch：页面上下文里的请求会经过页面自己的网络栈（走本地代理
+// 时实测要 10 秒），而同样的请求直接用 Go 打只需要 0.2 秒，判定结果一致。
+// 为什么需要显式探针：新版会员页（/settings/subscription）由 SPA 路由过去，
+// 页面自己不再发出 GetSubscriptionStats，只观察 Network 事件会永远超时，
+// 把一次正常打开误报成"鉴权未通过"。
+// 变量化是为了让流程测试不依赖真实网络。
+var kimiProbeMembershipStats = func(ctx context.Context, env *kimi.KimiAuthEnvelope) error {
+	if env == nil {
+		return fmt.Errorf("缺少认证信封")
+	}
+	q := &kimi.KimiQuerier{
+		AccessToken: env.AccessToken(),
+		Headers:     env.HTTPHeaders(),
+	}
+	if _, err := q.FetchQuota(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
 func kimiWaitForAuthDecision(ctx context.Context, cdp kimiCDP, events <-chan browserauth.Event, _ string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var epochLoaderID string
@@ -297,8 +363,18 @@ func kimiWaitForAuthDecision(ctx context.Context, cdp kimiCDP, events <-chan bro
 		if remaining <= 0 {
 			return &kimiAuthTimeoutError{}
 		}
+		// 必须显式定时：只有事件分支时，窗口到期要等"下一个网络事件恰好到来"
+		// 才会被检查，页面安静下来就会把 2 秒的窗口拖成十几秒（实测 12s）。
+		timer := time.NewTimer(remaining)
 		select {
+		case <-timer.C:
+			timer.Stop()
+			return &kimiAuthTimeoutError{}
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
 		case ev, ok := <-events:
+			timer.Stop()
 			if !ok {
 				return fmt.Errorf("CDP 事件通道已关闭")
 			}
@@ -312,6 +388,15 @@ func kimiWaitForAuthDecision(ctx context.Context, cdp kimiCDP, events <-chan bro
 			}
 			if phase == 1 {
 				if rr, ok := browserauth.DecodeResponseReceivedEvent(ev); ok {
+					if isKimiHostURL(rr.URL) {
+						var dbg struct {
+							LoaderID string `json:"loaderId"`
+						}
+						_ = json.Unmarshal(ev.Params, &dbg)
+						kimiDebugf("kimi[wait]: 响应 status=%d protected=%v reqID=%v loaderMatch=%v url=%s",
+							rr.Status, isKimiProtectedURL(rr.URL), rr.RequestID != "",
+							dbg.LoaderID == epochLoaderID, pathOnly(rr.URL))
+					}
 					if !(rr.Status >= 200 && rr.Status < 300) || !isKimiProtectedURL(rr.URL) || rr.RequestID == "" {
 						continue
 					}

@@ -254,6 +254,11 @@ vm.runInContext(script, sandbox, { filename: "sidebar.html" });
         // ccDoLogin(name).
         sandbox[step.fn].apply(null, step.args || []);
         break;
+      case "set": {
+        // 直接给侧边栏脚本的可变全局赋值（例如把轮询上限调小以便测超时分支）。
+        sandbox[step.name] = step.value;
+        break;
+      }
       case "registryRefresh": {
         const prov = (sandbox.quotaProviders || []).find(
           (p) => p.type === step.provider,
@@ -329,6 +334,8 @@ type schedulerStep struct {
 	Fn       string `json:"fn,omitempty"`       // sandbox function for call
 	Args     []any  `json:"args,omitempty"`     // positional args for call
 	Provider string `json:"provider,omitempty"` // provider type for registryRefresh
+	Name     string `json:"name,omitempty"`     // sandbox global name for set
+	Value    any    `json:"value,omitempty"`    // value for set
 	ID       string `json:"id,omitempty"`       // container id for checkContainer
 	// checkContainer assertions.
 	WantName    string `json:"wantName,omitempty"`

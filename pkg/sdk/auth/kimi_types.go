@@ -13,9 +13,12 @@ import (
 )
 
 const (
-	kimiHost                = "www.kimi.com"
-	kimiLoginURL            = "https://www.kimi.com/code/console"
-	kimiMembershipURL       = "https://www.kimi.com/membership/subscription?tab=quota"
+	kimiHost     = "www.kimi.com"
+	kimiLoginURL = "https://www.kimi.com/code/console"
+	// KimiMembershipURL 是账户页目标地址。Kimi 已把会员页迁移到
+	// /settings/subscription（实测最终 URL），旧路径仍会被 SPA 重定向过去。
+	kimiMembershipURL       = "https://www.kimi.com/settings/subscription?tab=quota"
+	kimiLegacyMembershipURL = "https://www.kimi.com/membership/subscription?tab=quota"
 	kimiProtectedQuotaURL   = "https://www.kimi.com/apiv2/kimi.gateway.membership.v2.MembershipService/GetSubscriptionStats"
 	kimiRefreshTokenURL     = "https://auth.kimi.com/api/account.gateway.v1.AuthService/RefreshToken"
 	kimiRefreshBodyMaxBytes = 64 << 10
@@ -23,7 +26,10 @@ const (
 )
 
 var kimiConsoleURL = kimiMembershipURL
-var kimiSettleTimeout = 8 * time.Second
+
+// kimiSettleTimeout 是"等待页面自己发出受保护请求"的快路径窗口。新版会员页
+// 不再主动发这个 XHR，因此窗口保持很短；窗口结束后由页面内显式探针兜底。
+var kimiSettleTimeout = 2 * time.Second
 
 // KimiPageRotationSave 是页面内 Token 自动轮换持久化回调钩子。
 var KimiPageRotationSave func(prevAccess, prevRefresh, newAccess, newRefresh string) (persisted bool, err error)
@@ -147,7 +153,9 @@ func isKimiMembershipPage(u string) bool {
 	if parsed.Host != kimiHost {
 		return false
 	}
-	if parsed.Path != "/membership/subscription" {
+	switch parsed.Path {
+	case "/settings/subscription", "/membership/subscription":
+	default:
 		return false
 	}
 	return parsed.Query().Get("tab") == "quota"

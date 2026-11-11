@@ -56,6 +56,30 @@ func (e *KimiAuthEnvelope) Field(name string) (string, bool) {
 }
 
 // AccessToken 获取持久化的 Bearer access token。
+// kimiEnvelopeFieldToHeader 是认证信封字段名到 HTTP 请求头的唯一映射：
+// 配额请求（main）与账户页鉴权探针（auth）都从这里取，避免两处各自维护后漂移。
+var kimiEnvelopeFieldToHeader = map[string]string{
+	"cookie":          "cookie",
+	"x_msh_device_id": "x-msh-device-id",
+	"x_traffic_id":    "x-traffic-id",
+	"x_msh_platform":  "x-msh-platform",
+	"x_msh_version":   "x-msh-version",
+	"x_language":      "x-language",
+	"r_timezone":      "r-timezone",
+	"user_agent":      "user-agent",
+}
+
+// HTTPHeaders 返回该信封应附加到受保护请求上的请求头（不含 Authorization）。
+func (e *KimiAuthEnvelope) HTTPHeaders() map[string]string {
+	out := map[string]string{}
+	for field, header := range kimiEnvelopeFieldToHeader {
+		if v, ok := e.Field(field); ok && v != "" {
+			out[header] = v
+		}
+	}
+	return out
+}
+
 func (e *KimiAuthEnvelope) AccessToken() string {
 	v, _ := e.Fields["accessToken"]
 	return v

@@ -61,36 +61,36 @@ type openCodeOrgEntry struct {
 
 // Server 负责处理所有 HTTP API 请求与嵌入式静态资源托管。
 type Server struct {
-	addr                string
-	accounts            []Account
-	accountsFn          func() []Account
-	openCodeOrgCacheMu  sync.RWMutex
-	openCodeOrgCache    map[string]openCodeOrgEntry
-	dsAccounts          []DeepSeekAccount
-	dsFn                func() []DeepSeekAccount
-	ollamaAccounts      []OllamaAccount
-	ollamaFn            func() []OllamaAccount
-	ollamaFetch         func(OllamaAccount) (*ollama.QuotaData, error)
-	kimiAccounts        []KimiAccount
-	kimiFn              func() []KimiAccount
-	commandCodeAccounts []CommandCodeAccount
-	commandCodeFn       func() []CommandCodeAccount
-	commandCodeFetch    func(CommandCodeAccount) (*commandcode.QuotaData, error)
-	openCodeFetch       func(Account) (*opencode.QuotaData, error)
-	kimiFetch           func(KimiAccount) (*kimi.KimiQuotaData, error)
+	addr                 string
+	accounts             []Account
+	accountsFn           func() []Account
+	openCodeOrgCacheMu   sync.RWMutex
+	openCodeOrgCache     map[string]openCodeOrgEntry
+	dsAccounts           []DeepSeekAccount
+	dsFn                 func() []DeepSeekAccount
+	ollamaAccounts       []OllamaAccount
+	ollamaFn             func() []OllamaAccount
+	ollamaFetch          func(OllamaAccount) (*ollama.QuotaData, error)
+	kimiAccounts         []KimiAccount
+	kimiFn               func() []KimiAccount
+	commandCodeAccounts  []CommandCodeAccount
+	commandCodeFn        func() []CommandCodeAccount
+	commandCodeFetch     func(CommandCodeAccount) (*commandcode.QuotaData, error)
+	openCodeFetch        func(Account) (*opencode.QuotaData, error)
+	kimiFetch            func(KimiAccount) (*kimi.KimiQuotaData, error)
 	kimiFetchWithRefresh func(ctx context.Context, a KimiAccount) (*kimi.KimiQuotaData, *kimi.RefreshResult, error)
-	kimiReloadAccount   func(name string) (KimiAccount, bool)
-	kimiAccountLock     func(name string) (release func(), err error)
-	kimiRefreshSave     func(name, accessToken, refreshToken string) error
-	kimiRefreshLocksMu  sync.Mutex
-	kimiRefreshLocks    map[string]*sync.Mutex
-	deepseek            *deepseek.DeepSeekQuerier
-	onWinSize           func(w, h int)
-	onDelete            func(provider, name string) error
-	spawnLogin            loginSpawner
-	loginJobs             *loginJobStore
-	spawnOpenPage         func(provider, name, session string) (wait func() error, err error)
-	openHandshakeTimeout  time.Duration
+	kimiReloadAccount    func(name string) (KimiAccount, bool)
+	kimiAccountLock      func(name string) (release func(), err error)
+	kimiRefreshSave      func(name, accessToken, refreshToken string) error
+	kimiRefreshLocksMu   sync.Mutex
+	kimiRefreshLocks     map[string]*sync.Mutex
+	deepseek             *deepseek.DeepSeekQuerier
+	onWinSize            func(w, h int)
+	onDelete             func(provider, name string) error
+	spawnLogin           loginSpawner
+	loginJobs            *loginJobStore
+	spawnOpenPage        func(provider, name, session string) (wait func() error, err error)
+	openHandshakeTimeout time.Duration
 }
 
 // NewServer 创建 Server 实例。
@@ -104,12 +104,12 @@ func NewServer(accounts []Account) *Server {
 	}
 }
 
-func (s *Server) SetDeepSeekAccounts(accs []DeepSeekAccount) { s.dsAccounts = accs }
-func (s *Server) SetOllamaAccounts(accs []OllamaAccount)     { s.ollamaAccounts = accs }
-func (s *Server) SetAccountsProvider(fn func() []Account)    { s.accountsFn = fn }
-func (s *Server) SetDeepSeekProvider(fn func() []DeepSeekAccount) { s.dsFn = fn }
-func (s *Server) SetOllamaProvider(fn func() []OllamaAccount)     { s.ollamaFn = fn }
-func (s *Server) SetKimiProvider(fn func() []KimiAccount)         { s.kimiFn = fn }
+func (s *Server) SetDeepSeekAccounts(accs []DeepSeekAccount)            { s.dsAccounts = accs }
+func (s *Server) SetOllamaAccounts(accs []OllamaAccount)                { s.ollamaAccounts = accs }
+func (s *Server) SetAccountsProvider(fn func() []Account)               { s.accountsFn = fn }
+func (s *Server) SetDeepSeekProvider(fn func() []DeepSeekAccount)       { s.dsFn = fn }
+func (s *Server) SetOllamaProvider(fn func() []OllamaAccount)           { s.ollamaFn = fn }
+func (s *Server) SetKimiProvider(fn func() []KimiAccount)               { s.kimiFn = fn }
 func (s *Server) SetCommandCodeProvider(fn func() []CommandCodeAccount) { s.commandCodeFn = fn }
 func (s *Server) SetKimiReloadAccount(fn func(name string) (KimiAccount, bool)) {
 	s.kimiReloadAccount = fn
@@ -120,7 +120,7 @@ func (s *Server) SetKimiAccountLock(fn func(name string) (release func(), err er
 func (s *Server) SetKimiRefreshSave(fn func(name, accessToken, refreshToken string) error) {
 	s.kimiRefreshSave = fn
 }
-func (s *Server) SetWinSizeHandler(fn func(w, h int)) { s.onWinSize = fn }
+func (s *Server) SetWinSizeHandler(fn func(w, h int))                   { s.onWinSize = fn }
 func (s *Server) SetDeleteHandler(fn func(provider, name string) error) { s.onDelete = fn }
 
 func (s *Server) curAccounts() []Account {

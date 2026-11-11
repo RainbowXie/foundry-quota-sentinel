@@ -938,6 +938,31 @@
                 border-radius: 6px;
                 font-weight: 500;
             }
+            /* 操作级提示（例如"打开账户页"失败）：固定在面板底部，不写进任何
+               卡片容器。以前塞进 dsCards，看起来像凭空多出一个账户卡片，
+               又会在下一次刷新时消失。 */
+            .optoast-host {
+                position: fixed;
+                left: 50%;
+                bottom: 14px;
+                transform: translateX(-50%);
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+                max-width: 92%;
+                z-index: 60;
+            }
+            .optoast {
+                padding: 6px 10px;
+                border-radius: 8px;
+                background: var(--card);
+                border: var(--card-bd);
+                box-shadow: var(--card-sh);
+                color: var(--red);
+                font-size: 11px;
+                line-height: 1.4;
+                cursor: pointer;
+            }
             .hide {
                 display: none;
             }
@@ -2635,18 +2660,26 @@
                     .catch(function () { openPageError("无法打开账户页"); });
             }
             function openPageError(msg) {
-                var box = document.getElementById("dsCards");
-                // Show in any active provider panel area; dsCards is
-                // always present and scrollable. Keep it transient.
-                if (!box) {
+                // 打开账户页失败是"一次操作"的结果，不是某个账户的状态：
+                // 必须写在独立的浮层里，不能塞进卡片容器。塞进容器会渲染成
+                // 一条没有 data-name 的"伪卡片"，下次刷新把它抹掉，用户看到
+                // 的就是"多出一张卡又消失"。
+                var host = document.getElementById("optoastHost");
+                if (!host) {
                     alert(msg);
                     return;
                 }
                 var note = document.createElement("div");
-                note.className = "er";
+                note.className = "optoast";
+                note.setAttribute("data-openpage-error", "1");
                 note.textContent = msg;
-                box.appendChild(note);
-                setTimeout(function () { note.remove(); }, 4000);
+                note.addEventListener("click", function () {
+                    if (note.parentNode) note.parentNode.removeChild(note);
+                });
+                host.appendChild(note);
+                setTimeout(function () {
+                    if (note.parentNode) note.parentNode.removeChild(note);
+                }, 8000);
             }
             /* 右键菜单：打开账户对应服务商页面（app 内窗口，注入该账户登录态） */
             (function () {
@@ -2900,5 +2933,6 @@
                 }, 500);
             });
         </script>
+        <div id="optoastHost" class="optoast-host"></div>
     </body>
 </html>

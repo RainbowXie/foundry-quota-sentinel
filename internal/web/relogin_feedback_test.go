@@ -137,3 +137,89 @@ func TestReloginStartFailureConvergesImmediately(t *testing.T) {
 		t.Fatalf("start failure must not poll the status endpoint, got %d", n)
 	}
 }
+
+// TestReloginOtherAccountsStillUpdate 证明一个账户在进行中时，同 provider 的
+// 其它账户仍然照常刷新（抑制只作用于该账户）。
+func TestReloginOtherAccountsStillUpdate(t *testing.T) {
+	steps := reloginInitialFill(13)
+	steps = append(steps,
+		schedulerStep{Op: "call", Fn: "ccDoLogin", Args: []any{"CC"}},
+		schedulerStep{Op: "advance", Ms: 0},
+		schedulerStep{Op: "resolve", URL: "api/commandcode/login"},
+		schedulerStep{Op: "advance", Ms: 30000},
+		// 先解掉登录状态轮询（它的 URL 也含 api/commandcode），保持作业 running。
+		schedulerStep{Op: "resolve", URL: "api/commandcode/login/status", Data: map[string]any{
+			"success": true,
+			"data":    map[string]any{"state": "running"},
+		}},
+		schedulerStep{Op: "advance", Ms: 0},
+		// 周期填充落地：DD 涨到 77%，CC 仍是旧凭据的数据但必须被抑制。
+		schedulerStep{Op: "resolve", URL: "api/commandcode", Data: map[string]any{
+			"success": true,
+			"data": []map[string]any{
+				{"name": "CC", "success": true, "quota": map[string]any{
+					"rolling": map[string]any{"status": "ok", "usage_percent": 13, "reset_in_sec": 600},
+				}},
+				{"name": "DD", "success": true, "quota": map[string]any{
+					"rolling": map[string]any{"status": "ok", "usage_percent": 77, "reset_in_sec": 600},
+				}},
+			},
+		}},
+		schedulerStep{Op: "advance", Ms: 0},
+	)
+	obs := runSchedulerScenario(t, steps)
+	last := lastContainerHTML(obs, "commandCodeCards")
+	if !strings.Contains(last, "77") {
+		t.Fatalf("other accounts must keep updating during a re-login, html = %q", last)
+	}
+	if !strings.Contains(last, `data-name="CC"`) || !strings.Contains(last, "qspin") {
+		t.Fatalf("in-flight account must stay in the loading state, html = %q", last)
+	}
+}
+
+// TestReloginNewAccountShowsInflightShell 证明新增账户（还不在账户列表里）也会
+// 立刻出现进行中壳卡片。
+func TestReloginNewAccountShowsInflightShell(t *testing.T) {
+	steps := reloginInitialFill(13)
+	steps = append(steps,
+		schedulerStep{Op: "call", Fn: "ccDoLogin", Args: []any{"BRANDNEW"}},
+		schedulerStep{Op: "advance", Ms: 0},
+	)
+	obs := runSchedulerScenario(t, steps)
+	last := lastContainerHTML(obs, "commandCodeCards")
+	if !strings.Contains(last, `data-name="BRANDNEW"`) {
+		t.Fatalf("a brand new account must get an in-flight shell, html = %q", last)
+	}
+	if !strings.Contains(last, "qspin") {
+		t.Fatalf("the new account shell must carry the spinner, html = %q", last)
+	}
+}
+
+// TestReloginWaitBoundConverges 证明状态轮询有上限：超过上限后卡片收敛为可重试，
+// 而不是无限转圈。
+func TestReloginWaitBoundConverges(t *testing.T) {
+	steps := reloginInitialFill(13)
+	steps = append(steps,
+		// 把上限压到 2 次，便于用假时钟走完超时分支。
+		schedulerStep{Op: "set", Name: "RELOGIN_MAX_TICKS", Value: 2},
+		schedulerStep{Op: "call", Fn: "ccDoLogin", Args: []any{"CC"}},
+		schedulerStep{Op: "advance", Ms: 0},
+		schedulerStep{Op: "resolve", URL: "api/commandcode/login"},
+	)
+	for i := 0; i < 3; i++ {
+		// resolveAll 返回 {success:true,data:[]} —— 没有终态，等价于 running。
+		steps = append(steps,
+			schedulerStep{Op: "advance", Ms: 1000},
+			schedulerStep{Op: "resolveAll"},
+			schedulerStep{Op: "advance", Ms: 0},
+		)
+	}
+	obs := runSchedulerScenario(t, steps)
+	last := lastContainerHTML(obs, "commandCodeCards")
+	if !strings.Contains(last, "登录未完成") {
+		t.Fatalf("wait bound must converge to a retryable state, html = %q", last)
+	}
+	if !strings.Contains(last, "ccLogin") {
+		t.Fatalf("retryable state must keep the re-login action, html = %q", last)
+	}
+}

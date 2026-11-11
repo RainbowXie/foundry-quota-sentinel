@@ -1,9 +1,13 @@
 package auth
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
+	"time"
 
 	"foundry-quota-sentinel/pkg/sdk/auth/browserauth"
+	"foundry-quota-sentinel/pkg/sdk/providers/kimi"
 )
 
 func TestValidateKimiPageURL(t *testing.T) {
@@ -54,5 +58,117 @@ func TestKimiBuildEnvelope(t *testing.T) {
 	}
 	if _, ok := env.Field("unrelated"); ok {
 		t.Fatal("unrelated field must not be in envelope")
+	}
+}
+
+// TestKimiMembershipPagePaths 证明账户页判定同时接受 Kimi 迁移后的
+// /settings/subscription 与旧 /membership/subscription：迁移只改了 SPA 路径，
+// 旧路径仍会重定向过去，两者都不该被判成"没停在会员页"。
+func TestKimiMembershipPagePaths(t *testing.T) {
+	ok := []string{
+		"https://www.kimi.com/settings/subscription?tab=quota",
+		"https://www.kimi.com/membership/subscription?tab=quota",
+	}
+	for _, u := range ok {
+		if !isKimiMembershipPage(u) {
+			t.Fatalf("%s must be treated as the membership page", u)
+		}
+	}
+	bad := []string{
+		"https://www.kimi.com/settings/subscription",
+		"https://www.kimi.com/settings/billing",
+		"https://www.kimi.com/",
+		"https://example.com/settings/subscription",
+		"http://www.kimi.com/settings/subscription",
+	}
+	for _, u := range bad {
+		if isKimiMembershipPage(u) {
+			t.Fatalf("%s must not be treated as the membership page", baseURLForTest(u))
+		}
+	}
+}
+
+func baseURLForTest(u string) string { return u }
+
+// fakeKimiCDP 是账户页流程测试用的最小 CDP 替身：事件通道永不产出，用来驱动
+// "页面自己没有发出受保护请求"的分支。
+type fakeKimiCDP struct {
+	events  chan browserauth.Event
+	pageURL string
+	closed  bool
+}
+
+func (f *fakeKimiCDP) EnableNetwork(context.Context) error { return nil }
+func (f *fakeKimiCDP) EnablePage(context.Context) error    { return nil }
+func (f *fakeKimiCDP) BrowserCookies(context.Context) ([]browserauth.Cookie, error) {
+	return nil, nil
+}
+func (f *fakeKimiCDP) PageURL(context.Context, ...string) (string, error) { return f.pageURL, nil }
+func (f *fakeKimiCDP) Events() <-chan browserauth.Event                   { return f.events }
+func (f *fakeKimiCDP) Evaluate(context.Context, string) (json.RawMessage, error) {
+	return nil, nil
+}
+func (f *fakeKimiCDP) AddScriptOnNewDocument(context.Context, string) error { return nil }
+func (f *fakeKimiCDP) Navigate(context.Context, string, ...string) error    { return nil }
+func (f *fakeKimiCDP) NavigateWithLoader(context.Context, string, ...string) (string, error) {
+	return "loader-test", nil
+}
+func (f *fakeKimiCDP) SetCookiesBestEffort(context.Context, []browserauth.Cookie) browserauth.CookieInjectionResult {
+	return browserauth.CookieInjectionResult{}
+}
+func (f *fakeKimiCDP) GetResponseBody(context.Context, string) (string, error) { return "", nil }
+func (f *fakeKimiCDP) Close() error                                            { f.closed = true; return nil }
+
+type fakeKimiBrowser struct {
+	cdp *fakeKimiCDP
+}
+
+func (b *fakeKimiBrowser) CDP(context.Context) (kimiCDP, error) { return b.cdp, nil }
+func (b *fakeKimiBrowser) Exited() bool                         { return false }
+func (b *fakeKimiBrowser) Close() error                         { return nil }
+func (b *fakeKimiBrowser) Wait() error                          { return nil }
+
+// TestKimiPageAuthFallsBackToProbe 证明页面自己不发受保护请求时，流程会走显式
+// 探针并判定认证成功——而不是像旧实现那样超时后误报"鉴权未通过"。
+func TestKimiPageAuthFallsBackToProbe(t *testing.T) {
+	origLaunch := launchKimiBrowser
+	origProbe := kimiProbeMembershipStats
+	origTimeout := kimiSettleTimeout
+	origReady := OpenPageReady
+	defer func() {
+		launchKimiBrowser = origLaunch
+		kimiProbeMembershipStats = origProbe
+		kimiSettleTimeout = origTimeout
+		OpenPageReady = origReady
+	}()
+
+	ready := 0
+	OpenPageReady = func() { ready++ }
+	kimiSettleTimeout = 10 * time.Millisecond
+	probeCalls := 0
+	kimiProbeMembershipStats = func(context.Context, *kimi.KimiAuthEnvelope) error {
+		probeCalls++
+		return nil
+	}
+	cdp := &fakeKimiCDP{
+		events:  make(chan browserauth.Event),
+		pageURL: "https://www.kimi.com/settings/subscription?tab=quota",
+	}
+	launchKimiBrowser = func(context.Context, string) (kimiLoginBrowser, error) {
+		return &fakeKimiBrowser{cdp: cdp}, nil
+	}
+
+	env := kimi.KimiAuthEnvelope{Version: kimi.KimiAuthEnvelopeVersion()}
+	if err := env.SetField("accessToken", "token-for-test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runKimiPage(context.Background(), &fakeKimiBrowser{cdp: cdp}, kimiMembershipURL, &env); err != nil {
+		t.Fatalf("runKimiPage: %v", err)
+	}
+	if probeCalls != 1 {
+		t.Fatalf("probe calls = %d, want 1", probeCalls)
+	}
+	if ready != 1 {
+		t.Fatalf("ready signals = %d, want 1", ready)
 	}
 }
