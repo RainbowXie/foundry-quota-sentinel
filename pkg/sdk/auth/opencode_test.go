@@ -454,3 +454,31 @@ func TestOpenCodeSavedCookiesRejectsMalformedHeader(t *testing.T) {
 		}
 	}
 }
+
+// TestRunOpenCodePageWithPrepareLaunchesBrowserFirst 证明窗口先出现、地址后解析。
+// 打开账户页的工作区名（Personal/Default）需要一次组织列表网络请求；它曾经挡在
+// 浏览器启动之前，用户会先盯着不动的界面等几秒。
+func TestRunOpenCodePageWithPrepareLaunchesBrowserFirst(t *testing.T) {
+	var order []string
+	browser := &fakeOpenCodeBrowser{}
+	prevLaunch := launchOpenCodeBrowser
+	launchOpenCodeBrowser = func(context.Context, string) (openCodeLoginBrowser, error) {
+		order = append(order, "launch")
+		return browser, nil
+	}
+	t.Cleanup(func() { launchOpenCodeBrowser = prevLaunch })
+
+	err := RunOpenCodePageWithPrepare(func() (string, error) {
+		order = append(order, "prepare")
+		return "", errors.New("org resolve failed")
+	}, "console_session=good")
+	if err == nil {
+		t.Fatal("prepare failure must surface")
+	}
+	if len(order) != 2 || order[0] != "launch" || order[1] != "prepare" {
+		t.Fatalf("browser must launch before the address is resolved, order = %v", order)
+	}
+	if !browser.closed {
+		t.Fatal("the launched browser must be closed when the address cannot be resolved")
+	}
+}

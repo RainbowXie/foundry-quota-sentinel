@@ -192,15 +192,36 @@ var OpenCodePageSyncSave func(cookie, wsid string) error
 
 // RunOpenCodePage 注入 Cookie 并打开指定的 OpenCode 账户页，保持浏览器常驻直到用户自行关闭。
 func RunOpenCodePage(pageURL, cookie string) error {
+	// 地址已经是已知值时先校验再启动浏览器：非法地址不该拉起一个空窗口。
 	if err := validateOpenCodePageURL(pageURL); err != nil {
 		return err
 	}
+	return RunOpenCodePageWithPrepare(func() (string, error) { return pageURL, nil }, cookie)
+}
+
+// RunOpenCodePageWithPrepare 先启动浏览器（窗口立刻出现），再执行 prepare 得到
+// 最终要打开的地址。
+//
+// 为什么需要它：账户卡片上的名字是 "<账户>/<工作区名>"，而工作区名（Personal、
+// Default）不是 org_/wrk_ 形式的 id，打开账户页前必须调一次组织列表接口把它
+// 换成 id。这一步要走网络（经由本地代理时可达数秒），放在浏览器启动之前就会
+// 让用户先盯着一动不动的界面。
+func RunOpenCodePageWithPrepare(prepare func() (string, error), cookie string) error {
 	cookies, err := openCodeSavedCookies(cookie)
 	if err != nil {
 		return err
 	}
 	browser, err := launchOpenCodeBrowser(context.Background(), "about:blank")
 	if err != nil {
+		return err
+	}
+	pageURL, err := prepare()
+	if err != nil {
+		_ = browser.Close()
+		return err
+	}
+	if err := validateOpenCodePageURL(pageURL); err != nil {
+		_ = browser.Close()
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

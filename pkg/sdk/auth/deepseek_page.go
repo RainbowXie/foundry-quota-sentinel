@@ -12,6 +12,12 @@ import (
 )
 
 var deepSeekSettleTimeout = 5 * time.Second
+
+// deepSeekFirstPassSettleTimeout 只用于"首次导航是否直接可用"的探测。
+// 实测该 SPA 基本一定会在文档脚本之后覆盖 localStorage 的 userToken，首次导航
+// 因此几乎稳定走到 reload 分支；给 5 秒只会让用户多盯 5 秒未登录页面，所以
+// 这里只要足以覆盖快机器上"首次即成功"的情况即可。
+var deepSeekFirstPassSettleTimeout = 1500 * time.Millisecond
 var deepSeekSignInPollInterval = 300 * time.Millisecond
 var deepSeekSignInPollTimeout = 800 * time.Millisecond
 
@@ -102,7 +108,7 @@ func runDeepSeekPage(ctx context.Context, browser deepSeekLoginBrowser, pageURL,
 	}
 	log.Printf("deepseek: 首次导航已发送（loader %s）", loader1)
 
-	nav1Err := deepSeekWaitForAuthDecision(ctx, cdp, events, loader1, true, deepSeekSettleTimeout)
+	nav1Err := deepSeekWaitForAuthDecision(ctx, cdp, events, loader1, true, deepSeekFirstPassSettleTimeout)
 	if nav1Err != nil {
 		rejected := isDeepSeekExpectedNavRejection(nav1Err)
 		if !rejected && !isDeepSeekExpectedNavTimeout(nav1Err) {

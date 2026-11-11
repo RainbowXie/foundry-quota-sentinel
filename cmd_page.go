@@ -148,27 +148,31 @@ func cmdOpenPage() {
 		if !ok || p.Cookie == "" {
 			pageErr(fmt.Sprintf("OpenCode 账户 %q 不存在或缺少凭证", name))
 		}
-		targetWSID := p.WorkspaceID
-		if wsName != "" {
-			if opencode.ValidWorkspaceID(wsName) {
-				targetWSID = wsName
-			} else if orgs, err := opencode.FetchOrganizations(p.Cookie, nil); err == nil {
-				for _, o := range orgs {
-					if strings.EqualFold(o.Name, wsName) || o.ID == wsName {
-						targetWSID = o.ID
-						break
-					}
-				}
-			}
-		}
-		if !opencode.ValidWorkspaceID(targetWSID) {
-			pageErr(fmt.Sprintf("OpenCode 账户 %q 的工作区标识格式非法，请重新登录", name))
-		}
-		url := "https://opencode.ai/console/" + targetWSID + "/go"
 		auth.OpenCodePageSyncSave = func(cookie, wsid string) error {
 			return config.SaveOpenCodeProfile(profileName, cookie, wsid)
 		}
-		if err := auth.RunOpenCodePage(url, p.Cookie); err != nil {
+		// 工作区名（Personal/Default）→ id 的解析要走一次网络，放在浏览器启动
+		// 之后做：窗口先出来，解析完成再导航。
+		resolveURL := func() (string, error) {
+			targetWSID := p.WorkspaceID
+			if wsName != "" {
+				if opencode.ValidWorkspaceID(wsName) {
+					targetWSID = wsName
+				} else if orgs, err := opencode.FetchOrganizations(p.Cookie, nil); err == nil {
+					for _, o := range orgs {
+						if strings.EqualFold(o.Name, wsName) || o.ID == wsName {
+							targetWSID = o.ID
+							break
+						}
+					}
+				}
+			}
+			if !opencode.ValidWorkspaceID(targetWSID) {
+				return "", fmt.Errorf("OpenCode 账户 %q 的工作区标识格式非法，请重新登录", name)
+			}
+			return "https://opencode.ai/console/" + targetWSID + "/go", nil
+		}
+		if err := auth.RunOpenCodePageWithPrepare(resolveURL, p.Cookie); err != nil {
 			pageErr(fmt.Sprintf("OpenCode 账户页浏览器不可用: %v", err))
 		}
 	case "deepseek":
