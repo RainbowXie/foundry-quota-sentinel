@@ -150,6 +150,9 @@ func runDeepSeekPage(ctx context.Context, browser deepSeekLoginBrowser, pageURL,
 	SignalOpenPageReady()
 
 	if DeepSeekPageSyncSave != nil {
+		// 初始值取当前已存的 userToken：同步只在页面上的 token 与已存值不同时发生，
+		// 避免每秒把同一个值重复写盘（历史上 generation 被刷到数百）。
+		lastSavedToken, _ := deepSeekSnapshotAuthToken(webStore)
 		stopPoll := make(chan struct{})
 		defer close(stopPoll)
 		go func() {
@@ -179,18 +182,15 @@ func runDeepSeekPage(ctx context.Context, browser deepSeekLoginBrowser, pageURL,
 					}
 					if isDeepSeekSnapshotValid(snapshot) && !isDeepSeekLoginPage(pageURL) {
 						fullSnap := deepSeekSnapshotWithCookies(context.Background(), snapshot, conn)
-						candidates := deepSeekStorageCandidates(snapshot)
+						tok, tokOK := deepSeekSnapshotAuthToken(snapshot)
 						_ = conn.Close()
-						if len(candidates) > 0 && fullSnap != "" {
-							tok := candidates[0]
-							expectedTok := ""
-							if origCandidates := deepSeekStorageCandidates(webStore); len(origCandidates) > 0 {
-								expectedTok = origCandidates[0]
-							}
-							if tok != expectedTok {
-								if serr := DeepSeekPageSyncSave(tok, fullSnap); serr == nil {
-									log.Printf("deepseek: 账户页凭证变更已自动同步更新")
-								}
+						// 必须按 userToken 存储键取值，不能按"任意 token 形状的第一个匹配"：
+						// 快照里还有 smidV2 这类同形状的追踪 id，按第一个匹配会把它们当成
+						// 凭据写进配置，之后所有平台接口都会 40003 鉴权失败。
+						if tokOK && fullSnap != "" && tok != lastSavedToken {
+							if serr := DeepSeekPageSyncSave(tok, fullSnap); serr == nil {
+								lastSavedToken = tok
+								log.Printf("deepseek: 账户页凭证变更已自动同步更新")
 							}
 						}
 					} else {

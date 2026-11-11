@@ -45,6 +45,45 @@ func deepSeekStorageCandidates(snapshot string) []string {
 	return out
 }
 
+// deepSeekSnapshotAuthToken 从页面存储快照里取 userToken 存储键的 token 值。
+//
+// 必须按存储键取：快照里同时存在多个"token 形状"的字符串（例如 smidV2 这类
+// 访客追踪 id，恰好也是 63 字符），按"任意 token 形状的第一个匹配"取值会随机
+// 取到它们，把非凭据字符串写进配置，之后平台接口全部 40003 鉴权失败。
+func deepSeekSnapshotAuthToken(snapshot string) (string, bool) {
+	if snapshot == "" {
+		return "", false
+	}
+	var envelope struct {
+		L map[string]json.RawMessage `json:"l"`
+		S map[string]json.RawMessage `json:"s"`
+	}
+	if err := json.Unmarshal([]byte(snapshot), &envelope); err != nil {
+		return "", false
+	}
+	for _, values := range []map[string]json.RawMessage{envelope.L, envelope.S} {
+		for key, raw := range values {
+			if !strings.EqualFold(key, deepSeekAuthKey) {
+				continue
+			}
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				s = string(raw)
+			}
+			var wrapper struct {
+				Value string `json:"value"`
+			}
+			if json.Unmarshal([]byte(s), &wrapper) == nil && wrapper.Value != "" {
+				return wrapper.Value, true
+			}
+			if s != "" {
+				return s, true
+			}
+		}
+	}
+	return "", false
+}
+
 func walkStringCandidates(raw string, seen map[string]bool, out *[]string) {
 	for _, match := range deepSeekTokenRe.FindAllString(raw, -1) {
 		if seen[match] {
