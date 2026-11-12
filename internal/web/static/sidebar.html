@@ -1549,6 +1549,15 @@
                     view.errorAction = { label: "重新登录", class: "olLogin" };
                 } else if (a.quota) {
                     var d = a.quota;
+                    // 按量付费账户没有任何订阅额度条：这是账户状态，不是错误。
+                    if (d.lapsed) {
+                        view.bodyExtensions = [{
+                            class: "qlapse",
+                            content: "按量付费（无订阅额度）"
+                        }];
+                        view.rows = [];
+                        return view;
+                    }
                     if (d.rolling) view.rows.push({
                         label: "Session",
                         percent: d.rolling.usage_percent,

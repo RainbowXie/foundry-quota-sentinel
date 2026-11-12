@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+// ErrMissingMeters 表示页面没有任何订阅用量 meter。
+// 按量付费（Pay as you go）账户本来就没有 Session/Weekly 额度条，因此这是
+// 一种账户状态而不是抓取失败——调用方应再确认计划后按 lapsed 处理。
+var ErrMissingMeters = fmt.Errorf("ollama 页面缺少订阅用量 meter")
+
 var (
 	ollamaTagRE      = regexp.MustCompile(`(?is)<[^>]+>`)
 	ollamaTagNameRE  = regexp.MustCompile(`(?is)^<\s*(/?)\s*([a-z][a-z0-9:-]*)`)
@@ -53,11 +58,11 @@ func ParseOllamaQuota(html string) (*QuotaData, error) {
 
 	rolling, ok := meters["session"]
 	if !ok {
-		return nil, fmt.Errorf("missing Session usage meter")
+		return nil, fmt.Errorf("%w: missing Session usage meter", ErrMissingMeters)
 	}
 	weekly, ok := meters["weekly"]
 	if !ok {
-		return nil, fmt.Errorf("missing Weekly usage meter")
+		return nil, fmt.Errorf("%w: missing Weekly usage meter", ErrMissingMeters)
 	}
 	return &QuotaData{Rolling: rolling, Weekly: weekly, FetchedAt: time.Now()}, nil
 }
@@ -166,4 +171,12 @@ func formatDurationCompact(seconds int) string {
 		return fmt.Sprintf("%dh", seconds/3600)
 	}
 	return fmt.Sprintf("%dd", seconds/86400)
+}
+
+// OllamaPagePayAsYouGo 判断设置/账单页面是否显示"按量付费"计划。
+// 这类账户没有订阅额度条，页面自然没有 Session/Weekly meter。
+func OllamaPagePayAsYouGo(html string) bool {
+	text := strings.ToLower(ollamaTagRE.ReplaceAllString(html, " "))
+	text = strings.Join(strings.Fields(text), " ")
+	return strings.Contains(text, "pay as you go") || strings.Contains(text, "current plan: free")
 }

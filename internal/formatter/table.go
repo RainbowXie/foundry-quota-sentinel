@@ -107,6 +107,13 @@ func FormatOllamaTable(accountName string, data *ollama.QuotaData) string {
 	sb.WriteString("\n========================================\n")
 	sb.WriteString(fmt.Sprintf("  Ollama 账户 %q\n", accountName))
 	sb.WriteString("----------------------------------------\n")
+	if data.Lapsed {
+		// 按量付费账户没有订阅额度条，不打印 0% 进度条冒充"额度充足"。
+		sb.WriteString("  Ollama 按量付费（无订阅额度）\n")
+		sb.WriteString("========================================\n")
+		sb.WriteString(fmt.Sprintf("\n查询时间: %s\n", data.FetchedAt.Format("2006-01-02 15:04:05")))
+		return sb.String()
+	}
 	sb.WriteString(fmt.Sprintf("  Session: %s  reset in %s\n", ProgressBar(data.Rolling.UsagePercent, 18), data.Rolling.ResetDisplay))
 	sb.WriteString(fmt.Sprintf("  Weekly:  %s  reset in %s\n", ProgressBar(data.Weekly.UsagePercent, 18), data.Weekly.ResetDisplay))
 	sb.WriteString("========================================\n")

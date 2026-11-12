@@ -105,3 +105,42 @@ func TestOllamaQuerierUsesRequestDeadlineWithCustomClient(t *testing.T) {
 		t.Fatalf("FetchQuota took %s, want less than 1s", elapsed)
 	}
 }
+
+// TestOllamaQuerierPayAsYouGoIsLapsed 证明按量付费账户（设置页没有额度条、
+// 账单页显示 Pay as you go）返回 lapsed 状态而不是报错。
+func TestOllamaQuerierPayAsYouGoIsLapsed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/settings":
+			_, _ = io.WriteString(w, `<html><body>Settings</body></html>`)
+		case "/settings/billing":
+			_, _ = io.WriteString(w, `<span>Current plan: Pay as you go</span>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	q := &OllamaQuerier{Cookie: "__Secure-session=valid", BaseURL: srv.URL, Client: srv.Client()}
+	data, err := q.FetchQuota()
+	if err != nil {
+		t.Fatalf("pay-as-you-go must not error: %v", err)
+	}
+	if !data.Lapsed {
+		t.Fatalf("pay-as-you-go must be lapsed, got %#v", data)
+	}
+
+	// 账单页仍是订阅计划却没有额度条 => 真问题，必须报错而不是伪装成 lapsed。
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/settings/billing" {
+			_, _ = io.WriteString(w, `<span>Current plan: Pro</span>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<html><body>Settings</body></html>`)
+	}))
+	defer srv2.Close()
+	q2 := &OllamaQuerier{Cookie: "__Secure-session=valid", BaseURL: srv2.URL, Client: srv2.Client()}
+	if _, err := q2.FetchQuota(); err == nil {
+		t.Fatal("a subscribed page without meters must still error")
+	}
+}
