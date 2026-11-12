@@ -77,7 +77,8 @@ func (s *Server) registerDeepSeekRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/deepseek/login", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		if err := s.startLoginJob("deepseek", name); err != nil {
+		request := r.URL.Query().Get("request")
+		if err := s.startLoginJob("deepseek", request, name); err != nil {
 			writeJSON(w, 200, map[string]any{"success": false, "error": err.Error()})
 			return
 		}

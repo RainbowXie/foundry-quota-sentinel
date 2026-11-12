@@ -172,7 +172,8 @@ func (s *Server) registerOpenCodeRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/opencode/login", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		if err := s.startLoginJob("opencode", name); err != nil {
+		request := r.URL.Query().Get("request")
+		if err := s.startLoginJob("opencode", request, name); err != nil {
 			writeJSON(w, 200, map[string]any{"success": false, "error": err.Error()})
 			return
 		}

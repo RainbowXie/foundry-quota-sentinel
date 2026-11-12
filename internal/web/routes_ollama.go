@@ -58,7 +58,8 @@ func (s *Server) registerOllamaRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/ollama/login", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		if err := s.startLoginJob("ollama", name); err != nil {
+		request := r.URL.Query().Get("request")
+		if err := s.startLoginJob("ollama", request, name); err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
 			return
 		}

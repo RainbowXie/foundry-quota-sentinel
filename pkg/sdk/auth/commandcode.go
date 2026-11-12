@@ -250,6 +250,45 @@ func commandCodeUserName(rawURL string) string {
 	return parts[0]
 }
 
+// CommandCodeSessionIdentity 是 commandCodeIdentityFromSession 的导出包装，
+// 供登录命令在保存前推导账户名。
+func CommandCodeSessionIdentity(cookieHeader string) (email, userName string) {
+	return commandCodeIdentityFromSession(cookieHeader)
+}
+
+// commandCodeIdentityFromSession 从会话 cookie 里取邮箱与用户名，供自动命名使用。
+// 结构来源：__Secure-commandcode_prod_.session_data 的 session.user.{email,userName}。
+func commandCodeIdentityFromSession(cookieHeader string) (email, userName string) {
+	for _, segment := range strings.Split(cookieHeader, ";") {
+		segment = strings.TrimSpace(segment)
+		if !strings.HasPrefix(segment, "__Secure-commandcode_prod_.session_data=") {
+			continue
+		}
+		payload := strings.TrimPrefix(segment, "__Secure-commandcode_prod_.session_data=")
+		decoded, err := base64.RawURLEncoding.DecodeString(payload)
+		if err != nil {
+			return "", ""
+		}
+		var doc struct {
+			Session struct {
+				User struct {
+					Email    string `json:"email"`
+					UserName string `json:"userName"`
+				} `json:"user"`
+			} `json:"session"`
+		}
+		if err := json.Unmarshal(decoded, &doc); err != nil {
+			return "", ""
+		}
+		email = strings.TrimSpace(doc.Session.User.Email)
+		if email != "" && !strings.Contains(email, "@") {
+			email = ""
+		}
+		return email, commandCodeUserNameFromSession(cookieHeader)
+	}
+	return "", ""
+}
+
 func commandCodeUserNameFromSession(cookieHeader string) string {
 	for _, segment := range strings.Split(cookieHeader, ";") {
 		segment = strings.TrimSpace(segment)

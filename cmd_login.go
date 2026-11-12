@@ -16,10 +16,11 @@ import (
 )
 
 func cmdLoginOpenCode() {
-	name := ""
+	explicit := ""
 	if len(os.Args) > 2 {
-		name = strings.TrimSpace(os.Args[2])
+		explicit = strings.TrimSpace(os.Args[2])
 	}
+	name := explicit
 	fmt.Println("正在打开 OpenCode Go 登录窗口，请登录后进入 Go 订阅用量页（/console/go）…")
 	validate := func(cookie, wsid string) bool {
 		q := &opencode.OpenCodeQuerier{Cookie: cookie, WorkspaceID: wsid}
@@ -34,6 +35,9 @@ func cmdLoginOpenCode() {
 	if name == "" {
 		name = "OpenCode"
 	}
+	// 添加账户（未指定名字）时按身份推导账户名；重登录保持原名字。
+	identity, legacyKey := deriveOpenCodeIdentity(cookie, wsid)
+	name = resolveAccountName("opencode", explicit, identity, legacyKey)
 	if err := config.Mutate(func(c *config.Config) error {
 		c.AddProfile(name, config.Profile{Cookie: cookie, WorkspaceID: wsid})
 		c.ActiveProfile = name
@@ -42,14 +46,16 @@ func cmdLoginOpenCode() {
 		fmt.Fprintf(os.Stderr, "保存失败: %v\n", err)
 		os.Exit(1)
 	}
+	fmt.Printf("FQS_ACCOUNT_NAME=%s\n", name)
 	fmt.Printf("OK OpenCode Go 账户 %q 已保存 (workspace %s)\n", name, wsid)
 }
 
 func cmdLoginCommandCode() {
-	name := "CommandCode"
-	if len(os.Args) > 2 && strings.TrimSpace(os.Args[2]) != "" {
-		name = strings.TrimSpace(os.Args[2])
+	explicit := ""
+	if len(os.Args) > 2 {
+		explicit = strings.TrimSpace(os.Args[2])
 	}
+	name := explicit
 	fmt.Println("正在打开 CommandCode 登录窗口，请登录后进入你的用量页…")
 	// 验证只看"凭据能不能用"，不看额度能不能解析：计划过期/字段漂移不应把
 	// 一次成功登录判成失败。真实错误另存下来，否则卡片只能看到笼统的验证失败。
@@ -71,6 +77,8 @@ func cmdLoginCommandCode() {
 		fmt.Fprintf(os.Stderr, "登录失败: %v\n", err)
 		os.Exit(1)
 	}
+	identity, legacyKey := deriveCommandCodeIdentity(cookie)
+	name = resolveAccountName("commandcode", explicit, identity, legacyKey)
 	if err := config.Mutate(func(c *config.Config) error {
 		c.UpsertCommandCodeAccount(config.CommandCodeAccount{Name: name, Cookie: cookie, UserName: userName})
 		return nil
@@ -78,14 +86,16 @@ func cmdLoginCommandCode() {
 		fmt.Fprintf(os.Stderr, "保存失败: %v\n", err)
 		os.Exit(1)
 	}
+	fmt.Printf("FQS_ACCOUNT_NAME=%s\n", name)
 	fmt.Printf("OK CommandCode 账户 %q 已保存 (user %s)\n", name, userName)
 }
 
 func cmdLoginDeepSeek() {
-	name := "DeepSeek"
-	if len(os.Args) > 2 && strings.TrimSpace(os.Args[2]) != "" {
-		name = strings.TrimSpace(os.Args[2])
+	explicit := ""
+	if len(os.Args) > 2 {
+		explicit = strings.TrimSpace(os.Args[2])
 	}
+	name := explicit
 	fmt.Println("正在打开登录窗口，请在窗口内完成 DeepSeek 登录…")
 	validate := func(t string) bool {
 		q := &deepseek.DeepSeekWebQuerier{Token: t}
@@ -97,6 +107,8 @@ func cmdLoginDeepSeek() {
 		fmt.Fprintf(os.Stderr, "登录失败: %v\n", err)
 		os.Exit(1)
 	}
+	identity := deriveDeepSeekIdentity(token)
+	name = resolveAccountName("deepseek", explicit, identity, token)
 	if err := config.Mutate(func(c *config.Config) error {
 		c.UpsertDeepSeekAccount(config.DeepSeekAccount{Name: name, Token: token, WebStore: webStore})
 		return nil
@@ -104,20 +116,24 @@ func cmdLoginDeepSeek() {
 		fmt.Fprintf(os.Stderr, "保存失败: %v\n", err)
 		os.Exit(1)
 	}
+	fmt.Printf("FQS_ACCOUNT_NAME=%s\n", name)
 	fmt.Printf("OK DeepSeek 账户 %q 已保存\n", name)
 }
 
 func cmdLoginOllama() {
-	name := "Ollama"
-	if len(os.Args) > 2 && strings.TrimSpace(os.Args[2]) != "" {
-		name = strings.TrimSpace(os.Args[2])
+	explicit := ""
+	if len(os.Args) > 2 {
+		explicit = strings.TrimSpace(os.Args[2])
 	}
+	name := explicit
 	fmt.Println("正在打开 Ollama 系统浏览器临时窗口，请在窗口内完成登录…")
 	credentials, err := auth.RunOllamaLogin()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "登录失败: %v\n", err)
 		os.Exit(1)
 	}
+	identity := deriveOllamaIdentity(credentials.Cookie, credentials.UserAgent)
+	name = resolveAccountName("ollama", explicit, identity, "")
 	if err := config.Mutate(func(c *config.Config) error {
 		c.UpsertOllamaAccount(config.OllamaAccount{Name: name, Cookie: credentials.Cookie, UserAgent: credentials.UserAgent})
 		return nil
@@ -125,6 +141,7 @@ func cmdLoginOllama() {
 		fmt.Fprintf(os.Stderr, "保存失败: %v\n", err)
 		os.Exit(1)
 	}
+	fmt.Printf("FQS_ACCOUNT_NAME=%s\n", name)
 	if _, err := (&ollama.OllamaQuerier{Cookie: credentials.Cookie, UserAgent: credentials.UserAgent}).FetchQuota(); err != nil {
 		fmt.Fprintf(os.Stderr, "Ollama 账户已保存，但读取额度失败: %v\n", err)
 		os.Exit(1)
@@ -133,10 +150,11 @@ func cmdLoginOllama() {
 }
 
 func cmdLoginKimi() {
-	name := "Kimi"
-	if len(os.Args) > 2 && strings.TrimSpace(os.Args[2]) != "" {
-		name = strings.TrimSpace(os.Args[2])
+	explicit := ""
+	if len(os.Args) > 2 {
+		explicit = strings.TrimSpace(os.Args[2])
 	}
+	name := explicit
 	fmt.Println("正在打开 Kimi 登录窗口，请在窗口内完成 Kimi 登录…")
 	validate := func(accessToken string) bool {
 		q := &kimi.KimiQuerier{AccessToken: accessToken}
@@ -148,6 +166,9 @@ func cmdLoginKimi() {
 		fmt.Fprintf(os.Stderr, "登录失败: %v\n", err)
 		os.Exit(1)
 	}
+
+	identity := deriveKimiIdentity(env)
+	name = resolveAccountName("kimi", explicit, identity, identity.ID)
 
 	release, lerr := config.AcquireKimiAccountLock(name)
 	if lerr != nil {
@@ -163,5 +184,6 @@ func cmdLoginKimi() {
 		os.Exit(1)
 	}
 	release()
+	fmt.Printf("FQS_ACCOUNT_NAME=%s\n", name)
 	fmt.Printf("OK Kimi 账户 %q 已保存\n", name)
 }

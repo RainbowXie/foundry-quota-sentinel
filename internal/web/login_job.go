@@ -28,12 +28,18 @@ const (
 // loginJob 是一次登录子进程的可观测状态。
 // 子进程自己负责校验与落盘，父进程只看退出码与 stderr，因此这里不复制业务语义。
 type loginJob struct {
-	Provider   string
-	Name       string
-	State      string
-	Reason     string
-	StartedAt  time.Time
-	FinishedAt time.Time
+	Provider string
+	// Request 是"新增账户"场景的客户端请求标识（此时账户名未知）；Name 是重登录
+	// 场景里已知的账户名。两者二选一作为作业键，Key 字段记录实际使用的那个值。
+	Request string
+	Name    string
+	Key     string
+	// AccountName 是子进程登录成功后上报的账户名，用于新增账户场景回填卡片。
+	AccountName string
+	State       string
+	Reason      string
+	StartedAt   time.Time
+	FinishedAt  time.Time
 }
 
 // loginJobStore 是进程内的作业表，键为 provider + 账户名。
@@ -49,41 +55,56 @@ func newLoginJobStore() *loginJobStore {
 	return &loginJobStore{jobs: make(map[string]loginJob), now: time.Now}
 }
 
-func loginJobKey(provider, name string) string {
-	return provider + "\x00" + name
+// loginJobKey 计算作业键：request 优先（新增账户时账户名未知），否则用账户名
+// （重登录时卡片已经知道名字）。
+func loginJobKey(provider, request, name string) string {
+	key := name
+	if request != "" {
+		key = request
+	}
+	return provider + "\x00" + key
 }
 
-func (s *loginJobStore) begin(provider, name string) {
+func (s *loginJobStore) begin(provider, request, name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked()
-	s.jobs[loginJobKey(provider, name)] = loginJob{
+	key := loginJobKey(provider, request, name)
+	s.jobs[key] = loginJob{
 		Provider:  provider,
+		Request:   request,
 		Name:      name,
+		Key:       key,
 		State:     loginJobRunning,
 		StartedAt: s.now(),
 	}
 }
 
-func (s *loginJobStore) finish(provider, name, state, reason string) {
+func (s *loginJobStore) finish(provider, request, name, state, reason, accountName string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	job := s.jobs[loginJobKey(provider, name)]
+	key := loginJobKey(provider, request, name)
+	job := s.jobs[key]
 	job.Provider = provider
+	job.Request = request
 	job.Name = name
+	job.Key = key
 	job.State = state
 	job.Reason = reason
+	if accountName != "" {
+		job.AccountName = accountName
+	}
 	if job.StartedAt.IsZero() {
 		job.StartedAt = s.now()
 	}
 	job.FinishedAt = s.now()
-	s.jobs[loginJobKey(provider, name)] = job
+	s.jobs[key] = job
 }
 
-func (s *loginJobStore) get(provider, name string) (loginJob, bool) {
+func (s *loginJobStore) get(provider, request, name string) (loginJob, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	job, ok := s.jobs[loginJobKey(provider, name)]
+	job, ok := s.jobs[loginJobKey(provider, request, name)]
 	return job, ok
 }
 
@@ -150,10 +171,10 @@ type loginProcess interface {
 
 // loginSpawner 启动登录子进程并把它的 stderr 接到给定 writer。
 // 返回时进程必须已经启动。provider 决定子命令（login-opencode 等）。
-type loginSpawner func(provider, name string, stderr io.Writer) (loginProcess, error)
+type loginSpawner func(provider, name string, stdout, stderr io.Writer) (loginProcess, error)
 
 // defaultLoginSpawner 就是既有的行为：跑自己的二进制，子命令 login-<provider>。
-func defaultLoginSpawner(provider, name string, stderr io.Writer) (loginProcess, error) {
+func defaultLoginSpawner(provider, name string, stdout, stderr io.Writer) (loginProcess, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -163,11 +184,31 @@ func defaultLoginSpawner(provider, name string, stderr io.Writer) (loginProcess,
 		args = append(args, name)
 	}
 	cmd := exec.Command(exe, args...)
+	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	return cmd, nil
+}
+
+// loginAccountNamePrefix 是子进程上报"登录后推导出的账户名"的固定前缀。
+// 子进程负责身份获取，父进程只需要一个不会与日志混淆的单行标记。
+const loginAccountNamePrefix = "FQS_ACCOUNT_NAME="
+
+// loginAccountName 取最后一条账户名标记；没有或为空则视为无身份。
+func loginAccountName(stdout string) string {
+	name := ""
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, loginAccountNamePrefix) {
+			continue
+		}
+		if v := strings.TrimSpace(strings.TrimPrefix(line, loginAccountNamePrefix)); v != "" {
+			name = v
+		}
+	}
+	return name
 }
 
 // loginStderrBuffer 只保留最后 loginReasonLimit 字节，读满即丢旧数据。
@@ -185,6 +226,13 @@ func (b *loginStderrBuffer) Write(p []byte) (int, error) {
 		b.buf = b.buf[len(b.buf)-loginReasonLimit:]
 	}
 	return len(p), nil
+}
+
+// String 返回缓冲内容的快照（stdout 用它解析账户名标记）。
+func (b *loginStderrBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
 }
 
 // reason 提取卡片上要展示的失败原因。
@@ -253,42 +301,47 @@ func truncateReason(line string) string {
 
 // startLoginJob 启动一次登录并登记作业状态，立即返回（浏览器登录是分钟级交互，
 // 不能同步等待）。作业终态由后台 goroutine 收敛。
-func (s *Server) startLoginJob(provider, name string) error {
+func (s *Server) startLoginJob(provider, request, name string) error {
 	spawn := s.spawnLogin
 	if spawn == nil {
 		spawn = defaultLoginSpawner
 	}
+	stdout := &loginStderrBuffer{}
 	stderr := &loginStderrBuffer{}
-	s.loginJobs.begin(provider, name)
-	proc, err := spawn(provider, name, stderr)
+	s.loginJobs.begin(provider, request, name)
+	proc, err := spawn(provider, name, stdout, stderr)
 	if err != nil {
-		s.loginJobs.finish(provider, name, loginJobFailed, err.Error())
+		s.loginJobs.finish(provider, request, name, loginJobFailed, err.Error(), "")
 		return err
 	}
 	go func() {
 		waitErr := proc.Wait()
+		accountName := loginAccountName(stdout.String())
 		if waitErr == nil {
-			s.loginJobs.finish(provider, name, loginJobSucceeded, "")
+			s.loginJobs.finish(provider, request, name, loginJobSucceeded, "", accountName)
 			return
 		}
 		reason := stderr.reason()
 		if reason == "" {
 			reason = waitErr.Error()
 		}
-		s.loginJobs.finish(provider, name, loginJobFailed, reason)
+		s.loginJobs.finish(provider, request, name, loginJobFailed, reason, accountName)
 	}()
 	return nil
 }
 
 // loginJobView 是状态路由的响应体；未知账户返回 idle，绝不冒充 running。
-func (s *Server) loginJobView(provider, name string) map[string]any {
-	job, ok := s.loginJobs.get(provider, name)
+func (s *Server) loginJobView(provider, request, name string) map[string]any {
+	job, ok := s.loginJobs.get(provider, request, name)
 	if !ok {
 		return map[string]any{"state": loginJobIdle}
 	}
 	view := map[string]any{
 		"state":     job.State,
 		"startedAt": job.StartedAt.UTC().Format(time.RFC3339Nano),
+	}
+	if job.AccountName != "" {
+		view["accountName"] = job.AccountName
 	}
 	if job.Reason != "" {
 		view["reason"] = job.Reason
@@ -303,7 +356,8 @@ func (s *Server) loginJobView(provider, name string) map[string]any {
 // 五条薄路由共用同一实现，URL 布局与既有 /api/<provider>/... 一致。
 func (s *Server) registerLoginStatusRoute(mux *http.ServeMux, provider string) {
 	mux.HandleFunc("/api/"+provider+"/login/status", func(w http.ResponseWriter, r *http.Request) {
+		request := r.URL.Query().Get("request")
 		name := r.URL.Query().Get("name")
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": s.loginJobView(provider, name)})
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": s.loginJobView(provider, request, name)})
 	})
 }

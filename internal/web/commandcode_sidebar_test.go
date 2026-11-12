@@ -14,13 +14,13 @@ func TestSidebarCommandCodeRegistered(t *testing.T) {
 	}
 	s := string(html)
 	for _, want := range []string{
-		`{ type: "commandcode", label: "CommandCode", defaultName: "CommandCode", login: "ccDoLogin", refresh: "fc" }`,
+		`{ type: "commandcode", label: "CommandCode", defaultName: "CommandCode", login: "ccDoLogin", refresh: "fc", needsName: false }`,
 		"function commandcodeAdapter",
 		"function fetchCommandCodeShells",
 		"function fetchCommandCodeCards",
 		"function ccDoLogin",
 		`"/api/commandcode/accounts"`,
-		`reloginStatusUrl`,
+		`loginStatusURL`,
 		`getElementById("commandCodeCards")`,
 		"commandCodeCards", "commandcode", "CommandCode",
 	} {

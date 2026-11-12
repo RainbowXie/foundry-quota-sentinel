@@ -59,7 +59,8 @@ func (s *Server) registerCommandCodeRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("/api/commandcode/login", func(w http.ResponseWriter, r *http.Request) {
 		name := r.URL.Query().Get("name")
-		if err := s.startLoginJob("commandcode", name); err != nil {
+		request := r.URL.Query().Get("request")
+		if err := s.startLoginJob("commandcode", request, name); err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error()})
 			return
 		}

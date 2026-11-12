@@ -27,8 +27,8 @@ func TestSidebarDeepSeekLoginUsesLoginJobStatus(t *testing.T) {
 	s := string(html)
 	for _, want := range []string{
 		`relogin("deepseek", name, fd)`,
-		"function pollReloginStatus",
-		"reloginStatusUrl",
+		"function pollLoginStatus",
+		"loginStatusURL",
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("DeepSeek re-login must converge on the login job status, missing %q", want)

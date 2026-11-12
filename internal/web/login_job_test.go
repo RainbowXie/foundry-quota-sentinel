@@ -31,6 +31,7 @@ func (p *fakeLoginProcess) Wait() error {
 // stubLoginSpawner 记录调用并返回假进程，替代真实 exec。
 type stubLoginSpawner struct {
 	mu       sync.Mutex
+	stdout   io.Writer
 	calls    [][2]string
 	startErr error
 	waitErr  error
@@ -39,9 +40,10 @@ type stubLoginSpawner struct {
 	after    func(provider, name string)
 }
 
-func (s *stubLoginSpawner) spawn(provider, name string, stderr io.Writer) (loginProcess, error) {
+func (s *stubLoginSpawner) spawn(provider, name string, stdout, stderr io.Writer) (loginProcess, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, [2]string{provider, name})
+	s.stdout = stdout
 	startErr := s.startErr
 	waitErr := s.waitErr
 	text := s.stderr
@@ -80,7 +82,18 @@ func decodeLoginStatus(t *testing.T, body io.Reader) map[string]any {
 
 func loginStatus(t *testing.T, srv *Server, provider, name string) map[string]any {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodGet, "/api/"+provider+"/login/status?name="+name, nil)
+	return loginStatusQuery(t, srv, provider, "", name)
+}
+
+func loginStatusQuery(t *testing.T, srv *Server, provider, request, name string) map[string]any {
+	t.Helper()
+	query := ""
+	if request != "" {
+		query = "?request=" + request
+	} else if name != "" {
+		query = "?name=" + name
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/"+provider+"/login/status"+query, nil)
 	w := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
@@ -99,9 +112,9 @@ func TestLoginJobStoreConcurrentAccess(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			name := string(rune('a' + i%8))
-			store.begin("commandcode", name)
-			store.finish("commandcode", name, loginJobSucceeded, "")
-			if job, ok := store.get("commandcode", name); !ok || job.State != loginJobSucceeded {
+			store.begin("commandcode", "", name)
+			store.finish("commandcode", "", name, loginJobSucceeded, "", "")
+			if job, ok := store.get("commandcode", "", name); !ok || job.State != loginJobSucceeded {
 				t.Errorf("job %q not finished, ok=%v state=%q", name, ok, job.State)
 			}
 		}(i)
@@ -115,15 +128,15 @@ func TestLoginJobPruneDropsExpiredTerminalJobs(t *testing.T) {
 	store := newLoginJobStore()
 	store.now = func() time.Time { return now }
 
-	store.begin("kimi", "old")
-	store.finish("kimi", "old", loginJobFailed, "boom")
+	store.begin("kimi", "", "old")
+	store.finish("kimi", "", "old", loginJobFailed, "boom", "")
 	now = now.Add(loginJobRetention + time.Minute)
-	store.begin("kimi", "fresh")
+	store.begin("kimi", "", "fresh")
 
-	if _, ok := store.get("kimi", "old"); ok {
+	if _, ok := store.get("kimi", "", "old"); ok {
 		t.Fatal("expired terminal job must be pruned on the next begin")
 	}
-	if job, ok := store.get("kimi", "fresh"); !ok || job.State != loginJobRunning {
+	if job, ok := store.get("kimi", "", "fresh"); !ok || job.State != loginJobRunning {
 		t.Fatalf("running job must survive pruning, ok=%v state=%q", ok, job.State)
 	}
 }
@@ -134,7 +147,7 @@ func TestStartLoginJobSuccess(t *testing.T) {
 	spawner := &stubLoginSpawner{}
 	srv.spawnLogin = spawner.spawn
 
-	if err := srv.startLoginJob("commandcode", "CC"); err != nil {
+	if err := srv.startLoginJob("commandcode", "", "CC"); err != nil {
 		t.Fatalf("startLoginJob: %v", err)
 	}
 	waitForLoginState(t, srv, "commandcode", "CC", loginJobSucceeded)
@@ -154,8 +167,8 @@ func TestStartLoginJobFailureCarriesStderrReason(t *testing.T) {
 			"2026/11/10 13:35:28 commandcode: CDP 连接成功（耗时 2ms，1 次尝试）\n" +
 			"登录失败: 凭证验证失败\n",
 	}
-	srv.spawnLogin = func(provider, name string, stderr io.Writer) (loginProcess, error) {
-		proc, err := spawner.spawn(provider, name, stderr)
+	srv.spawnLogin = func(provider, name string, stdout, stderr io.Writer) (loginProcess, error) {
+		proc, err := spawner.spawn(provider, name, stdout, stderr)
 		if err == nil {
 			if _, err := io.WriteString(stderr, spawner.stderr); err != nil {
 				t.Fatalf("write stderr: %v", err)
@@ -164,7 +177,7 @@ func TestStartLoginJobFailureCarriesStderrReason(t *testing.T) {
 		return proc, err
 	}
 
-	if err := srv.startLoginJob("commandcode", "CC"); err != nil {
+	if err := srv.startLoginJob("commandcode", "", "CC"); err != nil {
 		t.Fatalf("startLoginJob: %v", err)
 	}
 	view := waitForLoginState(t, srv, "commandcode", "CC", loginJobFailed)
@@ -190,8 +203,8 @@ func TestLoginStderrReasonIgnoresNoise(t *testing.T) {
 
 	srv := NewServer(nil)
 	spawner := &stubLoginSpawner{waitErr: errors.New("exit status 1"), stderr: "browserauth: 噪音\n"}
-	srv.spawnLogin = func(provider, name string, stderr io.Writer) (loginProcess, error) {
-		proc, err := spawner.spawn(provider, name, stderr)
+	srv.spawnLogin = func(provider, name string, stdout, stderr io.Writer) (loginProcess, error) {
+		proc, err := spawner.spawn(provider, name, stdout, stderr)
 		if err == nil {
 			if _, werr := io.WriteString(stderr, spawner.stderr); werr != nil {
 				t.Fatalf("write stderr: %v", werr)
@@ -199,7 +212,7 @@ func TestLoginStderrReasonIgnoresNoise(t *testing.T) {
 		}
 		return proc, err
 	}
-	if err := srv.startLoginJob("commandcode", "noise"); err != nil {
+	if err := srv.startLoginJob("commandcode", "", "noise"); err != nil {
 		t.Fatalf("startLoginJob: %v", err)
 	}
 	view := waitForLoginState(t, srv, "commandcode", "noise", loginJobFailed)
@@ -214,7 +227,7 @@ func TestStartLoginJobSpawnErrorFailsImmediately(t *testing.T) {
 	spawner := &stubLoginSpawner{startErr: errors.New("spawn denied")}
 	srv.spawnLogin = spawner.spawn
 
-	if err := srv.startLoginJob("ollama", "O"); err == nil {
+	if err := srv.startLoginJob("ollama", "", "O"); err == nil {
 		t.Fatal("startLoginJob must return the spawn error")
 	}
 	view := loginStatus(t, srv, "ollama", "O")
@@ -233,18 +246,18 @@ func TestLoginStatusRouteStates(t *testing.T) {
 	spawner := &stubLoginSpawner{release: release}
 	srv.spawnLogin = spawner.spawn
 
-	if err := srv.startLoginJob("kimi", "running-acc"); err != nil {
+	if err := srv.startLoginJob("kimi", "", "running-acc"); err != nil {
 		t.Fatalf("startLoginJob: %v", err)
 	}
 	if got := loginStatus(t, srv, "kimi", "running-acc")["state"]; got != loginJobRunning {
 		t.Fatalf("running state = %v", got)
 	}
 
-	srv.loginJobs.finish("kimi", "ok-acc", loginJobSucceeded, "")
+	srv.loginJobs.finish("kimi", "", "ok-acc", loginJobSucceeded, "", "")
 	if got := loginStatus(t, srv, "kimi", "ok-acc")["state"]; got != loginJobSucceeded {
 		t.Fatalf("succeeded state = %v", got)
 	}
-	srv.loginJobs.finish("kimi", "bad-acc", loginJobFailed, "session rejected")
+	srv.loginJobs.finish("kimi", "", "bad-acc", loginJobFailed, "session rejected", "")
 	badView := loginStatus(t, srv, "kimi", "bad-acc")
 	if badView["state"] != loginJobFailed || badView["reason"] != "session rejected" {
 		t.Fatalf("failed view = %#v", badView)
@@ -272,6 +285,85 @@ func waitForLoginState(t *testing.T, srv *Server, provider, name, want string) m
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("job %s/%s never reached %q, last=%#v", provider, name, want, view)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestLoginJobKeyPrefersRequest 证明新增账户（只有 request）与重登录（只有 name）
+// 各自独立成键，且 request 存在时优先。
+func TestLoginJobKeyPrefersRequest(t *testing.T) {
+	store := newLoginJobStore()
+	store.begin("commandcode", "req-1", "")
+	if _, ok := store.get("commandcode", "req-1", ""); !ok {
+		t.Fatal("a request-keyed job must be reachable by request")
+	}
+	if _, ok := store.get("commandcode", "", ""); ok {
+		t.Fatal("a request-keyed job must not collide with the empty name key")
+	}
+	store.begin("commandcode", "", "named")
+	if _, ok := store.get("commandcode", "", "named"); !ok {
+		t.Fatal("a name-keyed job must be reachable by name")
+	}
+	// request 优先：两者都给时以 request 为键。
+	store.begin("kimi", "req-2", "named2")
+	if _, ok := store.get("kimi", "req-2", ""); !ok {
+		t.Fatal("request must win over name when both are present")
+	}
+	if _, ok := store.get("kimi", "", "named2"); ok {
+		t.Fatal("a request+name job must not also be stored under name")
+	}
+}
+
+// TestLoginAccountNameFromStdout 证明父进程只认固定标记行，噪音一律忽略。
+func TestLoginAccountNameFromStdout(t *testing.T) {
+	if got := loginAccountName("noise\nFQS_ACCOUNT_NAME=cmdweilan@yahoo.com\nmore noise\n"); got != "cmdweilan@yahoo.com" {
+		t.Fatalf("account name = %q", got)
+	}
+	// 最后一条标记生效（子进程可能先打印占位再打印最终值）。
+	if got := loginAccountName("FQS_ACCOUNT_NAME=first\nFQS_ACCOUNT_NAME=second\n"); got != "second" {
+		t.Fatalf("last marker must win, got %q", got)
+	}
+	if got := loginAccountName("FQS_ACCOUNT_NAME=\nbrowserauth: noise\n"); got != "" {
+		t.Fatalf("an empty marker must yield no identity, got %q", got)
+	}
+}
+
+// TestStartLoginJobReportsAccountName 证明成功作业会把子进程上报的账户名写进状态，
+// 新增账户因此能拿到推导出的名字。
+func TestStartLoginJobReportsAccountName(t *testing.T) {
+	srv := NewServer(nil)
+	spawner := &stubLoginSpawner{}
+	srv.spawnLogin = func(provider, name string, stdout, stderr io.Writer) (loginProcess, error) {
+		proc, err := spawner.spawn(provider, name, stdout, stderr)
+		if err == nil {
+			if _, werr := io.WriteString(stdout, "FQS_ACCOUNT_NAME=登月者3063-173****3063\n"); werr != nil {
+				t.Fatalf("write stdout: %v", werr)
+			}
+		}
+		return proc, err
+	}
+
+	if err := srv.startLoginJob("kimi", "req-add", ""); err != nil {
+		t.Fatalf("startLoginJob: %v", err)
+	}
+	view := waitForLoginStateQuery(t, srv, "kimi", "req-add", "", loginJobSucceeded)
+	if view["accountName"] != "登月者3063-173****3063" {
+		t.Fatalf("status must carry the derived account name, got %#v", view)
+	}
+}
+
+// waitForLoginStateQuery 按 request/name 轮询作业直到终态。
+func waitForLoginStateQuery(t *testing.T, srv *Server, provider, request, name, want string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		view := loginStatusQuery(t, srv, provider, request, name)
+		if view["state"] == want {
+			return view
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %s/%s/%s never reached %q, last=%#v", provider, request, name, want, view)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

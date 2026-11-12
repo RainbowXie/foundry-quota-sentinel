@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+// requestsContaining 按完整 URL（含 query）计数：startsOf 会丢掉 query，
+// 而新增账户与重登录的区别恰恰在 query 上（request= 还是 name=）。
+func requestsContaining(obs schedulerObservation, sub string) int {
+	n := 0
+	for _, r := range obs.Requests {
+		if strings.Contains(r.URL, sub) {
+			n++
+		}
+	}
+	return n
+}
+
 func lastContainerHTML(obs schedulerObservation, id string) string {
 	var last string
 	for _, w := range obs.ContainerWrites {
@@ -221,5 +233,100 @@ func TestReloginWaitBoundConverges(t *testing.T) {
 	}
 	if !strings.Contains(last, "ccLogin") {
 		t.Fatalf("retryable state must keep the re-login action, html = %q", last)
+	}
+}
+
+// TestAddAccountUsesRequestAndPlaceholder 证明"添加账户"不要求名字：登录用客户端
+// 生成的 request 标识，卡片先显示中性占位，成功后换成推导出的账户名。
+func TestAddAccountUsesRequestAndPlaceholder(t *testing.T) {
+	steps := reloginInitialFill(13)
+	steps = append(steps,
+		schedulerStep{Op: "call", Fn: "addAccount", Args: []any{"commandcode"}},
+		schedulerStep{Op: "advance", Ms: 0},
+	)
+	obs := runSchedulerScenario(t, steps)
+
+	// 登录请求必须带 request 而不是 name。
+	if n := requestsContaining(obs, "/api/commandcode/login?request="); n != 1 {
+		t.Fatalf("add-account login must carry a request id, got %d", n)
+	}
+	if n := requestsContaining(obs, "/api/commandcode/login?name="); n != 0 {
+		t.Fatalf("add-account login must not send a name, got %d", n)
+	}
+
+	var inFlight string
+	for _, w := range obs.ContainerWrites {
+		if w.ID == "commandCodeCards" && strings.Contains(w.HTML, "qspin") {
+			inFlight = w.HTML
+		}
+	}
+	if !strings.Contains(inFlight, `data-name="新账户"`) {
+		t.Fatalf("in-flight card must use the neutral placeholder, html = %q", inFlight)
+	}
+}
+
+// TestAddAccountConvergesToDerivedName 证明作业成功回传 accountName 后，卡片被
+// 刷新成真实账户（不再有占位卡片）。
+func TestAddAccountConvergesToDerivedName(t *testing.T) {
+	steps := reloginInitialFill(13)
+	steps = append(steps,
+		schedulerStep{Op: "call", Fn: "addAccount", Args: []any{"commandcode"}},
+		schedulerStep{Op: "advance", Ms: 0},
+		schedulerStep{Op: "resolve", URL: "api/commandcode/login"},
+		schedulerStep{Op: "advance", Ms: 1000},
+		schedulerStep{Op: "resolve", URL: "api/commandcode/login/status", Data: map[string]any{
+			"success": true,
+			"data":    map[string]any{"state": "succeeded", "accountName": "cmdweilan@yahoo.com"},
+		}},
+		schedulerStep{Op: "advance", Ms: 0},
+		// 收敛后立即刷新：返回带新账户的列表。
+		schedulerStep{Op: "resolve", URL: "api/commandcode", Data: map[string]any{
+			"success": true,
+			"data": []map[string]any{
+				{"name": "cmdweilan@yahoo.com", "success": true, "quota": map[string]any{
+					"rolling": map[string]any{"status": "ok", "usage_percent": 42, "reset_in_sec": 600},
+				}},
+			},
+		}},
+		schedulerStep{Op: "advance", Ms: 0},
+	)
+	obs := runSchedulerScenario(t, steps)
+
+	last := lastContainerHTML(obs, "commandCodeCards")
+	if !strings.Contains(last, `data-name="cmdweilan@yahoo.com"`) {
+		t.Fatalf("card must converge to the derived name, html = %q", last)
+	}
+	if strings.Contains(last, "新账户") || strings.Contains(last, "qspin") {
+		t.Fatalf("placeholder must be gone after success, html = %q", last)
+	}
+}
+
+// TestSidebarAddAccountSkipsNameInput 证明选了可推导身份的 provider 后不再出现
+// 名字输入这一步（结构与调用顺序断言）。
+func TestSidebarAddAccountSkipsNameInput(t *testing.T) {
+	html, err := webAssets.ReadFile("static/sidebar.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(html)
+	for _, want := range []string{
+		"needsName: false",
+		"if (p.needsName === false) {",
+		"addAccount(p.type)",
+		"function addAccount(provider)",
+		"ADD_ACCOUNT_PLACEHOLDER",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("sidebar missing %q (single-step add flow)", want)
+		}
+	}
+	// 选择分支必须先 closeModal 再拉起登录，避免留下半开的对话框。
+	idx := strings.Index(s, "if (p.needsName === false) {")
+	if idx < 0 {
+		t.Fatal("needsName branch missing")
+	}
+	block := s[idx : idx+220]
+	if strings.Index(block, "closeModal()") > strings.Index(block, "addAccount(") {
+		t.Fatalf("modal must close before starting the login, block = %q", block)
 	}
 }

@@ -1847,7 +1847,16 @@
             function isReloginBusy(provider, name) {
                 return !!providerBusyMap(provider)[name];
             }
-            function reloginStatusUrl(provider, name) {
+            // 新增账户时账户名未知，作业用客户端生成的 request 标识；重登录用账户名。
+            var ADD_ACCOUNT_PLACEHOLDER = "新账户";
+            function newLoginRequestID() {
+                try {
+                    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+                } catch (e) {}
+                return "req-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+            }
+            function loginStatusURL(provider, request, name) {
+                if (request) return "/api/" + provider + "/login/status?request=" + encodeURIComponent(request);
                 return "/api/" + provider + "/login/status?name=" + encodeURIComponent(name);
             }
             function busyCardHTML(provider, name) {
@@ -1970,7 +1979,7 @@
                             failRelogin(provider, name, refreshFn, (r && r.error) || "无法启动登录");
                             return;
                         }
-                        pollReloginStatus(provider, name, refreshFn);
+                        pollLoginStatus(provider, "", name, name, refreshFn);
                     })
                     .catch(function () {
                         failRelogin(provider, name, refreshFn, "无法启动登录");
@@ -1984,29 +1993,33 @@
                 // 清掉失败覆盖，卡片回到正常状态。
                 if (refreshFn) refreshFn();
             }
-            function pollReloginStatus(provider, name, refreshFn) {
+            // pollLoginStatus 轮询登录作业终态。
+            // request 用于新增账户（名字未知），name 用于重登录；displayName 是卡片
+            // 上用来标记进行中/失败的那一栏（新增账户时是中性占位）。
+            function pollLoginStatus(provider, request, name, displayName, refreshFn) {
                 function tick() {
-                    var busy = providerBusyMap(provider)[name];
+                    var busy = providerBusyMap(provider)[displayName];
                     if (!busy) return;
                     if (busy.ticks++ >= RELOGIN_MAX_TICKS) {
-                        failRelogin(provider, name, refreshFn, "登录未完成，可重试");
+                        failRelogin(provider, displayName, refreshFn, "登录未完成，可重试");
                         return;
                     }
-                    fetch(reloginStatusUrl(provider, name))
+                    fetch(loginStatusURL(provider, request, name))
                         .then(function (r) {
                             return r.json();
                         })
                         .then(function (r) {
                             var data = (r && r.data) || {};
                             if (data.state === "succeeded") {
-                                delete providerBusyMap(provider)[name];
-                                delete providerFailureMap(provider)[name];
+                                // accountName 由子进程上报；新增账户据此把占位卡片换成真实卡片。
+                                delete providerBusyMap(provider)[displayName];
+                                delete providerFailureMap(provider)[displayName];
                                 repaintProvider(provider);
                                 if (refreshFn) refreshFn();
                                 return;
                             }
                             if (data.state === "failed") {
-                                failRelogin(provider, name, refreshFn, data.reason || "登录失败");
+                                failRelogin(provider, displayName, refreshFn, data.reason || "登录失败");
                                 return;
                             }
                             setTimeout(tick, RELOGIN_POLL_MS);
@@ -2016,6 +2029,34 @@
                         });
                 }
                 setTimeout(tick, RELOGIN_POLL_MS);
+            }
+
+            // addAccount 是"添加账户"入口：不要求预填名字，登录完成后由子进程推导
+            // 账户名并通过作业状态回传，卡片随即换成真实账户。
+            function addAccount(provider) {
+                var prov = quotaProviderByType(provider);
+                if (!prov) return;
+                var refreshFn = window[prov.refresh];
+                var request = newLoginRequestID();
+                var placeholder = ADD_ACCOUNT_PLACEHOLDER;
+                if (isReloginBusy(provider, placeholder)) return;
+                delete providerFailureMap(provider)[placeholder];
+                providerBusyMap(provider)[placeholder] = { ticks: 0 };
+                repaintProvider(provider);
+                fetch("/api/" + provider + "/login?request=" + encodeURIComponent(request))
+                    .then(function (r) {
+                        return r.json();
+                    })
+                    .then(function (r) {
+                        if (!r || !r.success) {
+                            failRelogin(provider, placeholder, refreshFn, (r && r.error) || "无法启动登录");
+                            return;
+                        }
+                        pollLoginStatus(provider, request, "", placeholder, refreshFn);
+                    })
+                    .catch(function () {
+                        failRelogin(provider, placeholder, refreshFn, "无法启动登录");
+                    });
             }
 
             // renderProviderShells renders one shell card per account into
@@ -2552,12 +2593,15 @@
                card-refresh handler are all derived from this table. Unknown
                types error explicitly instead of silently mapping to a
                provider. */
+            // needsName=false 表示该 provider 登录后能自行推导账户名（见
+            // account-naming 规格），添加流程据此跳过名字输入；true 时保留输入框
+            // 作为回退，避免某个 provider 拿不到身份时整个流程不可用。
             var quotaProviders = [
-                { type: "opencode", label: "OpenCode Go", defaultName: "OpenCode", login: "ocDoLogin", refresh: "fq" },
-                { type: "deepseek", label: "DeepSeek", defaultName: "DeepSeek", login: "dsDoLogin", refresh: "fd" },
-                { type: "ollama", label: "Ollama", defaultName: "Ollama", login: "olDoLogin", refresh: "fo" },
-                { type: "kimi", label: "Kimi Code", defaultName: "Kimi", login: "kimiDoLogin", refresh: "fk" },
-                { type: "commandcode", label: "CommandCode", defaultName: "CommandCode", login: "ccDoLogin", refresh: "fc" }
+                { type: "opencode", label: "OpenCode Go", defaultName: "OpenCode", login: "ocDoLogin", refresh: "fq", needsName: false },
+                { type: "deepseek", label: "DeepSeek", defaultName: "DeepSeek", login: "dsDoLogin", refresh: "fd", needsName: false },
+                { type: "ollama", label: "Ollama", defaultName: "Ollama", login: "olDoLogin", refresh: "fo", needsName: false },
+                { type: "kimi", label: "Kimi Code", defaultName: "Kimi", login: "kimiDoLogin", refresh: "fk", needsName: false },
+                { type: "commandcode", label: "CommandCode", defaultName: "CommandCode", login: "ccDoLogin", refresh: "fc", needsName: false }
             ];
             function quotaProviderByType(type) {
                 for (var i = 0; i < quotaProviders.length; i++) {
@@ -2612,6 +2656,12 @@
                         return;
                     }
                     curType = p.type;
+                    if (p.needsName === false) {
+                        // 身份可从登录态推导：直接拉起登录，不要求预填名字。
+                        closeModal();
+                        addAccount(p.type);
+                        return;
+                    }
                     provLabel.textContent = p.label + " · 账户名称";
                     nameIn.value = p.defaultName;
                     s1.classList.add("hide");
