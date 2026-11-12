@@ -88,8 +88,8 @@ func (q *OllamaQuerier) FetchQuota() (*QuotaData, error) {
 	if !errors.Is(parseErr, ErrMissingMeters) {
 		return nil, parseErr
 	}
-	// 页面没有任何额度条：按量付费账户本来就没有订阅额度，去账单页确认计划，
-	// 确认后按 lapsed 返回而不是报错（否则卡片会一直显示 red error）。
+	// 页面没有任何额度条：去账单页确认是否根本没有订阅，确认后按 lapsed 返回，
+	// 而不是报错（否则卡片会一直显示 red error）。
 	billing, billingErr := q.fetchPage(ctx, client, baseURL, "/settings/billing", userAgent)
 	if billingErr == nil && OllamaPagePayAsYouGo(billing) {
 		return &QuotaData{Lapsed: true, FetchedAt: time.Now()}, nil

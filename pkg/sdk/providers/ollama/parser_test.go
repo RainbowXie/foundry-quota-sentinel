@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestOllamaMissingMetersIsAState 证明"没有额度条"是可识别的状态（按量付费），
+// TestOllamaMissingMetersIsAState 证明"没有额度条"是可识别的状态（无订阅），
 // 不是解析错误，且账单页的 Pay as you go 能被识别。
 func TestOllamaMissingMetersIsAState(t *testing.T) {
 	empty := `<html><body><div>Settings</div></body></html>`

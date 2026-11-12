@@ -9,8 +9,8 @@ import (
 )
 
 // ErrMissingMeters 表示页面没有任何订阅用量 meter。
-// 按量付费（Pay as you go）账户本来就没有 Session/Weekly 额度条，因此这是
-// 一种账户状态而不是抓取失败——调用方应再确认计划后按 lapsed 处理。
+// 没有订阅时页面本来就没有 Session/Weekly 额度条，因此这是一种账户状态而不是
+// 抓取失败——调用方应确认计划后按 lapsed（订阅已失效）处理。
 var ErrMissingMeters = fmt.Errorf("ollama 页面缺少订阅用量 meter")
 
 var (
@@ -173,8 +173,8 @@ func formatDurationCompact(seconds int) string {
 	return fmt.Sprintf("%dd", seconds/86400)
 }
 
-// OllamaPagePayAsYouGo 判断设置/账单页面是否显示"按量付费"计划。
-// 这类账户没有订阅额度条，页面自然没有 Session/Weekly meter。
+// OllamaPagePayAsYouGo 判断账单页面是否显示按量付费计划（即没有订阅）。
+// 没有订阅的账户页面自然没有 Session/Weekly meter。
 func OllamaPagePayAsYouGo(html string) bool {
 	text := strings.ToLower(ollamaTagRE.ReplaceAllString(html, " "))
 	text = strings.Join(strings.Fields(text), " ")

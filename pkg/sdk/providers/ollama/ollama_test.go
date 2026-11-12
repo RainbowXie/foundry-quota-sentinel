@@ -106,7 +106,7 @@ func TestOllamaQuerierUsesRequestDeadlineWithCustomClient(t *testing.T) {
 	}
 }
 
-// TestOllamaQuerierPayAsYouGoIsLapsed 证明按量付费账户（设置页没有额度条、
+// TestOllamaQuerierPayAsYouGoIsLapsed 证明没有订阅的账户（设置页没有额度条、
 // 账单页显示 Pay as you go）返回 lapsed 状态而不是报错。
 func TestOllamaQuerierPayAsYouGoIsLapsed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

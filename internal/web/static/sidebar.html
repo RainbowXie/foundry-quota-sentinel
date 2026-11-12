@@ -1549,11 +1549,11 @@
                     view.errorAction = { label: "重新登录", class: "olLogin" };
                 } else if (a.quota) {
                     var d = a.quota;
-                    // 按量付费账户没有任何订阅额度条：这是账户状态，不是错误。
+                    // 没有订阅额度条：这是账户状态，不是错误；文案与其他 provider 一致。
                     if (d.lapsed) {
                         view.bodyExtensions = [{
                             class: "qlapse",
-                            content: "按量付费（无订阅额度）"
+                            content: "订阅已失效"
                         }];
                         view.rows = [];
                         return view;
