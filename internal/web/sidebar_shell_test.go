@@ -355,3 +355,27 @@ func TestSidebarErrorStateKeptOnEmptyShellList(t *testing.T) {
 		t.Fatalf("no shells expected (empty list), html = %q", last)
 	}
 }
+
+// TestSidebarHasNoOrphanLoadingPlaceholder 证明容器里不再预置"不属于任何账户"
+// 的加载占位：首屏没有数据时容器为空，占位只来自带账户名的壳卡片。
+func TestSidebarHasNoOrphanLoadingPlaceholder(t *testing.T) {
+	html, err := webAssets.ReadFile("static/sidebar.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(html)
+	if strings.Contains(s, `<div class="emp">加载中...`) {
+		t.Fatal("the static placeholder in #accountCards must be gone: it renders an anonymous loading slot")
+	}
+	if strings.Contains(s, `<div id="accountCards">`+"\n"+`                        <div`) {
+		t.Fatal("#accountCards must start empty")
+	}
+
+	// 首屏（壳与填充都还没返回）容器不得出现任何加载行。
+	obs := runSchedulerScenario(t, []schedulerStep{{Op: "advance", Ms: 0}})
+	for _, w := range obs.ContainerWrites {
+		if strings.Contains(w.HTML, "加载中") && !strings.Contains(w.HTML, `data-name="`) {
+			t.Fatalf("container %s rendered an anonymous loading row: %q", w.ID, w.HTML)
+		}
+	}
+}
