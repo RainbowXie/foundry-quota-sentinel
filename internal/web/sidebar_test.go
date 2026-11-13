@@ -132,22 +132,27 @@ func TestSidebarOpenPageErrorIsAToastNotACard(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(html)
-	start := strings.Index(s, "function openPageError(")
+	// 展示逻辑集中在 showNotice 里；openPageError 只是它的入口别名。
+	start := strings.Index(s, "function showNotice(")
 	if start < 0 {
-		t.Fatal("openPageError handler missing")
+		t.Fatal("showNotice handler missing")
 	}
 	end := strings.Index(s[start:], "\n            }")
 	if end < 0 {
-		t.Fatal("openPageError body not terminated")
+		t.Fatal("showNotice body not terminated")
 	}
 	body := s[start : start+end]
 	if strings.Contains(body, "dsCards") {
-		t.Fatalf("openPageError must not render into a provider card container, got:\n%s", body)
+		t.Fatalf("notices must not render into a provider card container, got:\n%s", body)
 	}
 	for _, want := range []string{"optoastHost", "optoast", "data-openpage-error"} {
 		if !strings.Contains(body, want) {
-			t.Fatalf("openPageError must use the toast host, missing %q", want)
+			t.Fatalf("showNotice must use the toast host, missing %q", want)
 		}
+	}
+	openIdx := strings.Index(s, "function openPageError(")
+	if openIdx < 0 || !strings.Contains(s[openIdx:openIdx+120], "showNotice(msg)") {
+		t.Fatal("openPageError must delegate to showNotice")
 	}
 	for _, want := range []string{
 		`id="optoastHost"`,

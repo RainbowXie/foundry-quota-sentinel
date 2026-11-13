@@ -7,6 +7,9 @@ import (
 
 // requestsContaining 按完整 URL（含 query）计数：startsOf 会丢掉 query，
 // 而新增账户与重登录的区别恰恰在 query 上（request= 还是 name=）。
+// addAccountPlaceholder 与 sidebar.html 的 addAccountPlaceholder 保持一致。
+const addAccountPlaceholder = "新账户"
+
 func requestsContaining(obs schedulerObservation, sub string) int {
 	n := 0
 	for _, r := range obs.Requests {
@@ -329,4 +332,60 @@ func TestSidebarAddAccountSkipsNameInput(t *testing.T) {
 	if strings.Index(block, "closeModal()") > strings.Index(block, "addAccount(") {
 		t.Fatalf("modal must close before starting the login, block = %q", block)
 	}
+}
+
+// TestAddAccountCancelLeavesNoCard 证明添加账户被取消（登录浏览器被关闭）时
+// 不留下任何卡片：占位消失，也不出现错误卡片。
+func TestAddAccountCancelLeavesNoCard(t *testing.T) {
+	t.Run("启动后作业失败", func(t *testing.T) {
+		steps := reloginInitialFill(13)
+		steps = append(steps,
+			schedulerStep{Op: "call", Fn: "addAccount", Args: []any{"commandcode"}},
+			schedulerStep{Op: "advance", Ms: 0},
+			schedulerStep{Op: "resolve", URL: "api/commandcode/login"},
+			schedulerStep{Op: "advance", Ms: 1000},
+			// 用户关掉浏览器：子进程退出，作业失败。
+			schedulerStep{Op: "resolve", URL: "api/commandcode/login/status", Data: map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"state":  "failed",
+					"reason": "连接 OpenCode 登录浏览器失败: 登录浏览器已关闭",
+				},
+			}},
+			schedulerStep{Op: "advance", Ms: 0},
+		)
+		obs := runSchedulerScenario(t, steps)
+		last := lastContainerHTML(obs, "commandCodeCards")
+		if strings.Contains(last, addAccountPlaceholder) || strings.Contains(last, "qspin") {
+			t.Fatalf("the placeholder must disappear after a cancelled add, html = %q", last)
+		}
+		if strings.Contains(last, "登录浏览器已关闭") {
+			t.Fatalf("a cancelled add must not render an error card, html = %q", last)
+		}
+		// 既有账户不受影响。
+		if !strings.Contains(last, `data-name="CC"`) || !strings.Contains(last, `data-name="DD"`) {
+			t.Fatalf("existing accounts must stay intact, html = %q", last)
+		}
+	})
+
+	t.Run("登录无法启动", func(t *testing.T) {
+		steps := reloginInitialFill(13)
+		steps = append(steps,
+			schedulerStep{Op: "call", Fn: "addAccount", Args: []any{"commandcode"}},
+			schedulerStep{Op: "advance", Ms: 0},
+			schedulerStep{Op: "resolve", URL: "api/commandcode/login", Data: map[string]any{
+				"success": false,
+				"error":   "无法启动登录",
+			}},
+			schedulerStep{Op: "advance", Ms: 0},
+		)
+		obs := runSchedulerScenario(t, steps)
+		last := lastContainerHTML(obs, "commandCodeCards")
+		if strings.Contains(last, addAccountPlaceholder) || strings.Contains(last, "qspin") {
+			t.Fatalf("start failure must not leave a placeholder, html = %q", last)
+		}
+		if strings.Contains(last, "无法启动登录") {
+			t.Fatalf("start failure must not render an error card, html = %q", last)
+		}
+	})
 }

@@ -1985,6 +1985,16 @@
                         failRelogin(provider, name, refreshFn, "无法启动登录");
                     });
             }
+            // failAddAccount 处理"添加账户"失败/取消：账户本来就不存在，渲染错误
+            // 卡片等于凭空造出一个账户。所以只清掉进行中占位并用浮层提示原因；
+            // 既有账户的重登录失败仍走 failRelogin（卡片上显示原因）。
+            function failAddAccount(provider, refreshFn, reason) {
+                delete providerBusyMap(provider)[ADD_ACCOUNT_PLACEHOLDER];
+                delete providerFailureMap(provider)[ADD_ACCOUNT_PLACEHOLDER];
+                repaintProvider(provider);
+                if (refreshFn) refreshFn();
+                showNotice(reason || "登录失败");
+            }
             function failRelogin(provider, name, refreshFn, reason) {
                 delete providerBusyMap(provider)[name];
                 providerFailureMap(provider)[name] = reason || "登录失败";
@@ -2001,7 +2011,11 @@
                     var busy = providerBusyMap(provider)[displayName];
                     if (!busy) return;
                     if (busy.ticks++ >= RELOGIN_MAX_TICKS) {
-                        failRelogin(provider, displayName, refreshFn, "登录未完成，可重试");
+                        if (request) {
+                            failAddAccount(provider, refreshFn, "登录未完成，可重试");
+                        } else {
+                            failRelogin(provider, displayName, refreshFn, "登录未完成，可重试");
+                        }
                         return;
                     }
                     fetch(loginStatusURL(provider, request, name))
@@ -2019,7 +2033,12 @@
                                 return;
                             }
                             if (data.state === "failed") {
-                                failRelogin(provider, displayName, refreshFn, data.reason || "登录失败");
+                                if (request) {
+                                    // 添加流程（无名）失败：不留卡片。
+                                    failAddAccount(provider, refreshFn, data.reason || "登录失败");
+                                } else {
+                                    failRelogin(provider, displayName, refreshFn, data.reason || "登录失败");
+                                }
                                 return;
                             }
                             setTimeout(tick, RELOGIN_POLL_MS);
@@ -2049,13 +2068,13 @@
                     })
                     .then(function (r) {
                         if (!r || !r.success) {
-                            failRelogin(provider, placeholder, refreshFn, (r && r.error) || "无法启动登录");
+                            failAddAccount(provider, refreshFn, (r && r.error) || "无法启动登录");
                             return;
                         }
                         pollLoginStatus(provider, request, "", placeholder, refreshFn);
                     })
                     .catch(function () {
-                        failRelogin(provider, placeholder, refreshFn, "无法启动登录");
+                        failAddAccount(provider, refreshFn, "无法启动登录");
                     });
             }
 
@@ -2718,11 +2737,10 @@
                     })
                     .catch(function () { openPageError("无法打开账户页"); });
             }
-            function openPageError(msg) {
-                // 打开账户页失败是"一次操作"的结果，不是某个账户的状态：
-                // 必须写在独立的浮层里，不能塞进卡片容器。塞进容器会渲染成
-                // 一条没有 data-name 的"伪卡片"，下次刷新把它抹掉，用户看到
-                // 的就是"多出一张卡又消失"。
+            // showNotice 显示"一次操作"的结果（打开账户页失败、添加账户失败等）。
+            // 它必须写在独立的浮层里，不能塞进卡片容器：塞进容器会渲染成一条
+            // 没有 data-name 的"伪卡片"，下次刷新又把它抹掉。
+            function showNotice(msg) {
                 var host = document.getElementById("optoastHost");
                 if (!host) {
                     alert(msg);
@@ -2739,6 +2757,11 @@
                 setTimeout(function () {
                     if (note.parentNode) note.parentNode.removeChild(note);
                 }, 8000);
+            }
+
+            // openPageError 是"打开账户页失败"的入口，语义上是 showNotice。
+            function openPageError(msg) {
+                showNotice(msg);
             }
             /* 右键菜单：打开账户对应服务商页面（app 内窗口，注入该账户登录态） */
             (function () {
