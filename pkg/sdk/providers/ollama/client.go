@@ -2,7 +2,6 @@ package ollama
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,7 +33,8 @@ func NewOllamaQuerier() *OllamaQuerier {
 	}
 }
 
-// FetchQuota 请求 /settings 页面并解析 Session 与 Weekly 额度。
+// FetchQuota 请求 dashboard 的用量片段（/dashboard/usage）并解析钱包数据。
+// Ollama 已下线 /settings 上的 Session/Weekly meter，用量与余额只在这里。
 func (q *OllamaQuerier) FetchQuota() (*QuotaData, error) {
 	if q.Cookie == "" {
 		return nil, fmt.Errorf("Ollama cookie not set")
@@ -47,7 +47,7 @@ func (q *OllamaQuerier) FetchQuota() (*QuotaData, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ollamaRequestTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/settings", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/dashboard/usage", nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -60,6 +60,8 @@ func (q *OllamaQuerier) FetchQuota() (*QuotaData, error) {
 	}
 	req.Header.Set("Cookie", q.Cookie)
 	req.Header.Set("User-Agent", userAgent)
+	// 与 dashboard 的 HTMX 加载保持一致，拿服务端渲染的完整片段。
+	req.Header.Set("HX-Request", "true")
 
 	client := q.Client
 	if client == nil {
@@ -81,20 +83,9 @@ func (q *OllamaQuerier) FetchQuota() (*QuotaData, error) {
 	if len(body) > maxOllamaResponseSize {
 		return nil, fmt.Errorf("Ollama response exceeds %d bytes", maxOllamaResponseSize)
 	}
-	data, parseErr := ParseOllamaQuota(string(body))
-	if parseErr == nil {
-		return data, nil
-	}
-	if !errors.Is(parseErr, ErrMissingMeters) {
-		return nil, parseErr
-	}
-	// 页面没有任何额度条：去账单页确认是否根本没有订阅，确认后按 lapsed 返回，
-	// 而不是报错（否则卡片会一直显示 red error）。
-	billing, billingErr := q.fetchPage(ctx, client, baseURL, "/settings/billing", userAgent)
-	if billingErr == nil && OllamaPagePayAsYouGo(billing) {
-		return &QuotaData{Lapsed: true, FetchedAt: time.Now()}, nil
-	}
-	return nil, parseErr
+	// 片段里没有月度额度块时，ParseOllamaQuota 会返回 Lapsed（没有订阅），
+	// 有块但数字不可解析时返回错误——两种情形都不需要再请求别的页面。
+	return ParseOllamaQuota(string(body))
 }
 
 // fetchPage 取一个 Ollama 设置子页面正文（与 /settings 同一套鉴权与限额）。

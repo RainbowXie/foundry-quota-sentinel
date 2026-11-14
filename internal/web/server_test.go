@@ -23,7 +23,12 @@ func TestOllamaCardsReturnsSortedQuotaResults(t *testing.T) {
 		if a.Name == "zeta" {
 			return nil, errors.New("unavailable")
 		}
-		return &ollama.QuotaData{Rolling: ollama.QuotaUsage{UsagePercent: 42}}, nil
+		return &ollama.QuotaData{
+			Monthly: &ollama.QuotaUsage{UsagePercent: 25},
+			Balance: &ollama.QuotaUsage{UsagePercent: 75},
+			Spent:   15.03,
+			Total:   44.97,
+		}, nil
 	}
 
 	r := httptest.NewRequest(http.MethodGet, "/api/ollama", nil)

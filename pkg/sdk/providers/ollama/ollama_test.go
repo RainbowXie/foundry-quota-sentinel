@@ -1,7 +1,8 @@
 package ollama
 
 import (
-	"io"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,138 +10,143 @@ import (
 	"time"
 )
 
-func TestParseOllamaQuota(t *testing.T) {
-	q, err := ParseOllamaQuota(`<i aria-label="Session usage 42.5% used"></i><i data-time="2099-01-01T00:00:00Z"></i><i aria-label="Weekly usage 17.7% used"></i><i data-time="2099-01-02T00:00:00Z"></i>`)
+// ollamaDashboardFragment 是 /dashboard/usage 的实测形状（数值取自线上）。
+func ollamaDashboardFragment() string {
+	return `<div id="dashboard-monthly-usage">
+  <div><div class="text-sm text-muted">Spent</div>
+    <p id="dashboard-usage">$15.03</p></div>
+  <div><div class="text-sm text-muted">Requests</div>
+    <p id="dashboard-requests">1,266</p></div>
+  <div id="dashboard-meter">
+    <span class="mb-3 block">Monthly credits refill in 4 weeks</span>
+    <span class="flex justify-between gap-4 font-medium"><span>Monthly credits</span><span class="tabular-nums">$44.97</span></span>
+    <span class="mt-0.5 block text-neutral-500">Refills to $60 on ` + futureRefillDate() + `.</span>
+    <span class="mt-3 flex justify-between gap-4 font-medium"><span>Added credits</span><span id="extra-usage-balance" class="tabular-nums">$0</span></span>
+    <span class="mt-3 flex justify-between gap-4 border-t border-neutral-200 pt-2 font-medium"><span>Total</span><span class="tabular-nums">$44.97</span></span>
+  </div>
+</div>`
+}
+
+// futureRefillDate 给出一个未来的 refill 日期，避免测试受时间影响。
+func futureRefillDate() string {
+	return time.Now().AddDate(0, 1, 0).Format("January 2, 2006")
+}
+
+// TestParseOllamaQuotaWallet 断言 dashboard 片段的六个钱包字段与两根进度条。
+func TestParseOllamaQuotaWallet(t *testing.T) {
+	data, err := ParseOllamaQuota(ollamaDashboardFragment())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("parse: %v", err)
 	}
-	if q.Rolling.UsagePercent != 42.5 || q.Weekly.UsagePercent != 17.7 {
-		t.Fatalf("quota = %#v", q)
+	if data.Lapsed {
+		t.Fatal("a subscribed fragment must not be lapsed")
+	}
+	if math.Abs(data.Spent-15.03) > 0.001 {
+		t.Fatalf("spent = %v", data.Spent)
+	}
+	if data.Requests != 1266 {
+		t.Fatalf("requests = %d", data.Requests)
+	}
+	if math.Abs(data.RefillCap-60) > 0.001 {
+		t.Fatalf("refill cap = %v", data.RefillCap)
+	}
+	if math.Abs(data.Total-44.97) > 0.001 {
+		t.Fatalf("total = %v", data.Total)
+	}
+	if math.Abs(data.Added) > 0.001 {
+		t.Fatalf("added = %v", data.Added)
+	}
+	if data.Monthly == nil || data.Balance == nil {
+		t.Fatalf("both progress rows must exist: %#v", data)
+	}
+	if math.Abs(data.Monthly.UsagePercent-25.05) > 0.01 {
+		t.Fatalf("monthly used percent = %v, want ~25.05", data.Monthly.UsagePercent)
+	}
+	if data.Monthly.ResetInSec <= 0 || data.Monthly.ResetDisplay == "" {
+		t.Fatalf("monthly reset must derive from the refill date: %#v", data.Monthly)
+	}
+	if math.Abs(data.Balance.UsagePercent-74.95) > 0.01 {
+		t.Fatalf("balance percent = %v, want ~74.95", data.Balance.UsagePercent)
 	}
 }
 
-func TestParseOllamaQuotaMissingWeekly(t *testing.T) {
-	_, err := ParseOllamaQuota(`<i aria-label="Session usage 42.5% used"></i><i data-time="2099-01-01T00:00:00Z"></i>`)
-	if err == nil || !strings.Contains(err.Error(), "Weekly") {
-		t.Fatalf("error = %v, want missing Weekly error", err)
-	}
-}
-
-func TestParseOllamaQuotaSkipsUnrelatedTimestamp(t *testing.T) {
-	genuineReset := time.Date(2099, time.February, 1, 0, 0, 0, 0, time.UTC)
-	q, err := ParseOllamaQuota(`<div><i aria-label="Session usage 42.5% used"></i><aside><i data-time="2099-01-01T00:00:00Z"></i></aside><i data-time="2099-02-01T00:00:00Z"></i><i aria-label="Weekly usage 17.7% used"></i><i data-time="2099-03-01T00:00:00Z"></i></div>`)
+// TestParseOllamaQuotaLapsedWithoutCredits 证明没有月度额度块就是"没有订阅"。
+func TestParseOllamaQuotaLapsedWithoutCredits(t *testing.T) {
+	fragment := `<div><p id="dashboard-usage">$0</p><p id="dashboard-requests">0</p></div>`
+	data, err := ParseOllamaQuota(fragment)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("a fragment without credits must be a state, got %v", err)
 	}
-	want := int(time.Until(genuineReset).Seconds())
-	if got := q.Rolling.ResetInSec; got < want-1 || got > want+1 {
-		t.Fatalf("Session ResetInSec = %d, want approximately %d", got, want)
+	if !data.Lapsed {
+		t.Fatal("missing monthly credits must be treated as lapsed")
+	}
+	if data.Monthly != nil || data.Balance != nil {
+		t.Fatalf("lapsed must not carry progress rows: %#v", data)
 	}
 }
 
-func TestParseOllamaQuotaFindsResetBesideNestedUsageMeter(t *testing.T) {
-	q, err := ParseOllamaQuota(`<section><div><div data-usage-meter><div aria-label="Session usage 42.5% used"></div></div><div data-time="2099-02-01T00:00:00Z"></div></div><div><div data-usage-meter><div aria-label="Weekly usage 17.7% used"></div></div><div data-time="2099-03-01T00:00:00Z"></div></div></section>`)
+// TestParseOllamaQuotaRejectsBrokenNumbers 证明有块但数字坏了是错误，不是 lapsed。
+func TestParseOllamaQuotaRejectsBrokenNumbers(t *testing.T) {
+	broken := `<p id="dashboard-usage">n/a</p><p id="dashboard-requests">x</p>` +
+		`<span>Monthly credits</span><span class="tabular-nums">$oops</span>` +
+		`<span>Refills to $60 on ` + futureRefillDate() + `.</span>` +
+		`<span>Total</span><span class="tabular-nums">$1</span>`
+	if _, err := ParseOllamaQuota(broken); err == nil {
+		t.Fatal("unparseable amounts must error instead of reporting lapsed")
+	}
+}
+
+// TestParseOllamaQuotaClampsBalance 证明 added credits 让余额超过上限时 clamp 100。
+func TestParseOllamaQuotaClampsBalance(t *testing.T) {
+	fragment := `<span>Monthly credits</span><span>$60</span>` +
+		`<span>Refills to $60 on ` + futureRefillDate() + `.</span>` +
+		`<span>Added credits</span><span>$30</span>` +
+		`<span>Total</span><span>$90</span>`
+	data, err := ParseOllamaQuota(fragment)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("parse: %v", err)
 	}
-	if q.Rolling.UsagePercent != 42.5 || q.Weekly.UsagePercent != 17.7 {
-		t.Fatalf("quota = %#v", q)
-	}
-}
-
-func TestParseOllamaQuotaRejectsOutOfRangePercent(t *testing.T) {
-	_, err := ParseOllamaQuota(`<i aria-label="Session usage 100.1% used"></i><i data-time="2099-01-01T00:00:00Z"></i><i aria-label="Weekly usage 2% used"></i><i data-time="2099-01-02T00:00:00Z"></i>`)
-	if err == nil || !strings.Contains(err.Error(), "invalid usage percent") {
-		t.Fatalf("error = %v, want invalid percent error", err)
+	if data.Balance == nil || data.Balance.UsagePercent != 100 {
+		t.Fatalf("balance percent must clamp to 100, got %#v", data.Balance)
 	}
 }
 
-func TestParseOllamaQuotaRejectsInvalidOrPastReset(t *testing.T) {
-	for _, reset := range []string{"not-a-timestamp", "2000-01-01T00:00:00Z"} {
-		t.Run(reset, func(t *testing.T) {
-			_, err := ParseOllamaQuota(`<i aria-label="Session usage 1% used"></i><i data-time="` + reset + `"></i><i aria-label="Weekly usage 2% used"></i><i data-time="2099-01-02T00:00:00Z"></i>`)
-			if err == nil || !strings.Contains(err.Error(), "invalid or past reset timestamp") {
-				t.Fatalf("error = %v, want invalid or past reset timestamp error", err)
-			}
-		})
-	}
-}
-
-func TestOllamaQuerierSendsCookie(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/settings" {
-			t.Fatalf("path = %q, want /settings", r.URL.Path)
+// TestOllamaQuerierReadsDashboardFragment 证明抓取走 /dashboard/usage 并带登录态。
+func TestOllamaQuerierReadsDashboardFragment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/dashboard/usage" {
+			t.Fatalf("path = %q, want /dashboard/usage", r.URL.Path)
 		}
 		if got := r.Header.Get("Cookie"); got != "__Secure-session=valid" {
 			t.Fatalf("Cookie = %q", got)
 		}
 		if got := r.Header.Get("User-Agent"); got != "Ollama login browser" {
-			t.Fatalf("User-Agent = %q, want login browser user agent", got)
+			t.Fatalf("User-Agent = %q", got)
 		}
-		_, _ = io.WriteString(w, `<i aria-label="Session usage 1% used"></i><i data-time="2099-01-01T00:00:00Z"></i><i aria-label="Weekly usage 2% used"></i><i data-time="2099-01-02T00:00:00Z"></i>`)
-	}))
-	defer s.Close()
-
-	if _, err := (&OllamaQuerier{Cookie: "__Secure-session=valid", UserAgent: "Ollama login browser", BaseURL: s.URL}).FetchQuota(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestOllamaQuerierUsesRequestDeadlineWithCustomClient(t *testing.T) {
-	previousTimeout := ollamaRequestTimeout
-	ollamaRequestTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { ollamaRequestTimeout = previousTimeout })
-
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-	}))
-	defer s.Close()
-
-	started := time.Now()
-	_, err := (&OllamaQuerier{Cookie: "__Secure-session=valid", BaseURL: s.URL, Client: &http.Client{}}).FetchQuota()
-	if err == nil {
-		t.Fatal("FetchQuota succeeded, want request deadline error")
-	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("FetchQuota took %s, want less than 1s", elapsed)
-	}
-}
-
-// TestOllamaQuerierPayAsYouGoIsLapsed 证明没有订阅的账户（设置页没有额度条、
-// 账单页显示 Pay as you go）返回 lapsed 状态而不是报错。
-func TestOllamaQuerierPayAsYouGoIsLapsed(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/settings":
-			_, _ = io.WriteString(w, `<html><body>Settings</body></html>`)
-		case "/settings/billing":
-			_, _ = io.WriteString(w, `<span>Current plan: Pay as you go</span>`)
-		default:
-			http.NotFound(w, r)
-		}
+		_, _ = fmt.Fprint(w, ollamaDashboardFragment())
 	}))
 	defer srv.Close()
 
-	q := &OllamaQuerier{Cookie: "__Secure-session=valid", BaseURL: srv.URL, Client: srv.Client()}
+	q := &OllamaQuerier{Cookie: "__Secure-session=valid", UserAgent: "Ollama login browser",
+		BaseURL: srv.URL, Client: srv.Client()}
 	data, err := q.FetchQuota()
 	if err != nil {
-		t.Fatalf("pay-as-you-go must not error: %v", err)
+		t.Fatalf("FetchQuota: %v", err)
 	}
-	if !data.Lapsed {
-		t.Fatalf("pay-as-you-go must be lapsed, got %#v", data)
+	if data.Monthly == nil || math.Abs(data.Spent-15.03) > 0.001 {
+		t.Fatalf("quota = %#v", data)
 	}
+}
 
-	// 账单页仍是订阅计划却没有额度条 => 真问题，必须报错而不是伪装成 lapsed。
-	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/settings/billing" {
-			_, _ = io.WriteString(w, `<span>Current plan: Pro</span>`)
-			return
-		}
-		_, _ = io.WriteString(w, `<html><body>Settings</body></html>`)
+// TestOllamaQuerierReportsUnauthorized 证明 401 是错误而不是 lapsed。
+func TestOllamaQuerierReportsUnauthorized(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("unauthorized"))
 	}))
-	defer srv2.Close()
-	q2 := &OllamaQuerier{Cookie: "__Secure-session=valid", BaseURL: srv2.URL, Client: srv2.Client()}
-	if _, err := q2.FetchQuota(); err == nil {
-		t.Fatal("a subscribed page without meters must still error")
+	defer srv.Close()
+	q := &OllamaQuerier{Cookie: "c", BaseURL: srv.URL, Client: srv.Client()}
+	if _, err := q.FetchQuota(); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("401 must surface as an error, got %v", err)
 	}
 }

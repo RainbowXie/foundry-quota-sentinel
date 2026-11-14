@@ -114,8 +114,13 @@ func FormatOllamaTable(accountName string, data *ollama.QuotaData) string {
 		sb.WriteString(fmt.Sprintf("\n查询时间: %s\n", data.FetchedAt.Format("2006-01-02 15:04:05")))
 		return sb.String()
 	}
-	sb.WriteString(fmt.Sprintf("  Session: %s  reset in %s\n", ProgressBar(data.Rolling.UsagePercent, 18), data.Rolling.ResetDisplay))
-	sb.WriteString(fmt.Sprintf("  Weekly:  %s  reset in %s\n", ProgressBar(data.Weekly.UsagePercent, 18), data.Weekly.ResetDisplay))
+	if data.Monthly != nil {
+		sb.WriteString(fmt.Sprintf("  Monthly: %s  reset in %s\n", ProgressBar(data.Monthly.UsagePercent, 18), data.Monthly.ResetDisplay))
+		sb.WriteString(fmt.Sprintf("           本月花费 $%.2f · %d 次请求\n", data.Spent, data.Requests))
+	}
+	if data.Balance != nil {
+		sb.WriteString(fmt.Sprintf("  Balance: %s  余额 $%.2f / 上限 $%.2f\n", ProgressBar(data.Balance.UsagePercent, 18), data.Total, data.RefillCap))
+	}
 	sb.WriteString("========================================\n")
 	sb.WriteString(fmt.Sprintf("\n查询时间: %s\n", data.FetchedAt.Format("2006-01-02 15:04:05")))
 	return sb.String()

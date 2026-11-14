@@ -20,7 +20,7 @@ func TestOpenCodeGoLapsedSubscriptionRendersNotice(t *testing.T) {
 		"name":    "opencode-account",
 		"success": true,
 		"quota": map[string]any{
-			"lapsed": true,
+			"lapsed":  true,
 			"rolling": map[string]any{"usage_percent": 0, "status": "unavailable"},
 			"weekly":  map[string]any{"usage_percent": 0, "status": "unavailable"},
 		},
@@ -150,15 +150,20 @@ func TestOpenCodeGoCardStructure(t *testing.T) {
 	}
 }
 
-// TestOllamaCardStructure proves Ollama card uses the shared foundation
-// with Session and Weekly rows.
+// TestOllamaCardStructure proves the Ollama card keeps the shared progress-bar
+// presentation after the wallet migration: a Monthly row and a Balance row, with
+// the wallet amounts attached as their detail values instead of Session/Weekly.
 func TestOllamaCardStructure(t *testing.T) {
 	dto := map[string]any{
 		"name":    "ollama-test",
 		"success": true,
 		"quota": map[string]any{
-			"rolling": map[string]any{"usage_percent": 10.0, "reset_display": "30m", "reset_in_sec": 1800},
-			"weekly":  map[string]any{"usage_percent": 85.5, "reset_display": "5d", "reset_in_sec": 432000},
+			"monthly":    map[string]any{"usage_percent": 25.05, "reset_display": "30d", "reset_in_sec": 2592000},
+			"balance":    map[string]any{"usage_percent": 74.95, "reset_display": "30d", "reset_in_sec": 2592000},
+			"spent":      15.03,
+			"requests":   1266,
+			"total":      44.97,
+			"refill_cap": 60,
 		},
 	}
 
@@ -168,7 +173,6 @@ func TestOllamaCardStructure(t *testing.T) {
 		"dto":     dto,
 	})
 
-	// Verify card shell structure
 	if !strings.Contains(result, `data-prov="ollama"`) {
 		t.Error("Ollama card must have data-prov=ollama")
 	}
@@ -176,24 +180,30 @@ func TestOllamaCardStructure(t *testing.T) {
 		t.Error("Ollama card must display provider label")
 	}
 
-	// Verify row labels: Session, Weekly
-	if !strings.Contains(result, "Session") {
-		t.Error("Ollama card must display Session row")
+	// 两根进度条：Monthly 在前，Balance 在后。
+	if !strings.Contains(result, "Monthly") || !strings.Contains(result, "Balance") {
+		t.Fatalf("Ollama card must render Monthly and Balance progress rows, got %q", result)
 	}
-	if !strings.Contains(result, "Weekly") {
-		t.Error("Ollama card must display Weekly row")
+	iMonthly := strings.Index(result, "Monthly")
+	iBalance := strings.Index(result, "Balance")
+	if !(iMonthly >= 0 && iBalance > iMonthly) {
+		t.Errorf("Ollama rows must be ordered Monthly then Balance; got %d, %d", iMonthly, iBalance)
 	}
-
-	// Verify row order: Session before Weekly
-	iSession := strings.Index(result, "Session")
-	iWeekly := strings.Index(result, "Weekly")
-	if !(iSession >= 0 && iWeekly > iSession) {
-		t.Errorf("Ollama rows must be in order Session, Weekly; got indices %d, %d", iSession, iWeekly)
+	// 进度条本体（宽度百分比）要存在，而不是纯文本数字。
+	if !strings.Contains(result, "width:25") || !strings.Contains(result, "width:74") {
+		t.Errorf("both rows must render progress bars, got %q", result)
 	}
-
-	// Verify decimal percentages preserved
-	if !strings.Contains(result, "85.5%") {
-		t.Error("Ollama Weekly must display 85.5%")
+	// 金额挂在 details 上。
+	for _, want := range []string{"$15.03", "1266", "$44.97"} {
+		if !strings.Contains(result, want) {
+			t.Errorf("Ollama card must show wallet detail %q, got %q", want, result)
+		}
+	}
+	// 旧 meter 行必须消失。
+	for _, stale := range []string{"Session", "Weekly"} {
+		if strings.Contains(result, stale) {
+			t.Errorf("Ollama card must not render the retired %q row", stale)
+		}
 	}
 }
 

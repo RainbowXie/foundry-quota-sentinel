@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -111,7 +112,9 @@ func TestLoginJobStoreConcurrentAccess(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			name := string(rune('a' + i%8))
+			// 每个 goroutine 用独立账户名：共享名字时，别人的 begin 会把本
+			// goroutine 刚 finish 的状态覆盖回 running（测试自身的竞态）。
+			name := fmt.Sprintf("acc-%02d", i)
 			store.begin("commandcode", "", name)
 			store.finish("commandcode", "", name, loginJobSucceeded, "", "")
 			if job, ok := store.get("commandcode", "", name); !ok || job.State != loginJobSucceeded {
