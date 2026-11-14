@@ -24,10 +24,10 @@ func TestOllamaCardsReturnsSortedQuotaResults(t *testing.T) {
 			return nil, errors.New("unavailable")
 		}
 		return &ollama.QuotaData{
-			Monthly: &ollama.QuotaUsage{UsagePercent: 25},
-			Balance: &ollama.QuotaUsage{UsagePercent: 75},
-			Spent:   15.03,
-			Total:   44.97,
+			Monthly:   &ollama.QuotaUsage{UsagePercent: 25},
+			Spent:     15.03,
+			Remaining: 44.97,
+			RefillCap: 60,
 		}, nil
 	}
 

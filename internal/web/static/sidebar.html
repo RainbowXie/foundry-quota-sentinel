@@ -1558,10 +1558,11 @@
                         view.rows = [];
                         return view;
                     }
-                    // Ollama 现在是钱包制：月度额度与余额各一根进度条，
-                    // 金额与请求数挂在各自行的 details 里。
+                    // Ollama 是钱包制：月度额度与余额是同一笔钱的两面，
+                    // 只画一根进度条（越满=用得越多），金额走行内 details。
                     if (d.monthly) {
                         var monthlyDetails = [];
+                        if (d.remaining) monthlyDetails.push({ label: "余额", value: "$" + d.remaining.toFixed(2) });
                         if (d.spent) monthlyDetails.push({ label: "Spent", value: "$" + d.spent.toFixed(2) });
                         if (d.requests) monthlyDetails.push({ label: "Req", value: String(d.requests) });
                         view.rows.push({
@@ -1571,19 +1572,6 @@
                             resetInSec: d.monthly.reset_in_sec,
                             tone: "g3",
                             details: monthlyDetails
-                        });
-                    }
-                    if (d.balance) {
-                        var balanceDetails = [];
-                        if (d.total) balanceDetails.push({ label: "Total", value: "$" + d.total.toFixed(2) });
-                        if (d.added) balanceDetails.push({ label: "Added", value: "$" + d.added.toFixed(2) });
-                        view.rows.push({
-                            label: "Balance",
-                            percent: d.balance.usage_percent,
-                            percentPrecision: 1,
-                            resetInSec: d.balance.reset_in_sec,
-                            tone: "g2",
-                            details: balanceDetails
                         });
                     }
                 }

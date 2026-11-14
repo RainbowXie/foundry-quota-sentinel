@@ -22,14 +22,12 @@ type QuotaData struct {
 	// Monthly 是月度额度：UsagePercent = (refillCap - remaining) / refillCap，
 	// ResetInSec/ResetDisplay 取自下一次 refill 日期。
 	Monthly *QuotaUsage `json:"monthly,omitempty"`
-	// Balance 是钱包余额占月度额度的比例，用于第二根进度条；
-	// added credits 可能让余额超过上限，因此 clamp 到 100。
-	Balance *QuotaUsage `json:"balance,omitempty"`
 	// Spent 是本月花费（美元），Requests 是本月请求数。
 	Spent    float64 `json:"spent,omitempty"`
 	Requests int64   `json:"requests,omitempty"`
-	// RefillCap 是月度额度的上限（refill 后的金额），Total 是当前总余额
-	// （月度额度剩余 + added credits），Added 是其中充值部分。
+	// Remaining 是月度额度剩余（美元），RefillCap 是 refill 后的上限，
+	// Total 是当前总余额（剩余 + added credits），Added 是其中充值部分。
+	Remaining float64 `json:"remaining,omitempty"`
 	RefillCap float64 `json:"refill_cap,omitempty"`
 	Total     float64 `json:"total,omitempty"`
 	Added     float64 `json:"added,omitempty"`

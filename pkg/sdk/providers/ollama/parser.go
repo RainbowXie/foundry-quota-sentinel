@@ -65,6 +65,7 @@ func ParseOllamaQuota(fragment string) (*QuotaData, error) {
 	if err != nil || cap <= 0 {
 		return nil, fmt.Errorf("ollama 月度额度上限非法: %q", refillMatch[1])
 	}
+	data.Remaining = remaining
 	data.RefillCap = cap
 
 	refillAt, rerr := parseOllamaRefillDate(strings.TrimSpace(refillMatch[2]))
@@ -96,13 +97,8 @@ func ParseOllamaQuota(fragment string) (*QuotaData, error) {
 			data.Added = v
 		}
 	}
+	data.Remaining = remaining
 	data.Total = total
-	data.Balance = &QuotaUsage{
-		Status:       "active",
-		UsagePercent: clampPercent(total / cap * 100),
-		ResetInSec:   resetInSec,
-		ResetDisplay: formatOllamaDuration(resetInSec),
-	}
 	return data, nil
 }
 

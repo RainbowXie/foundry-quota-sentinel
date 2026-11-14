@@ -151,18 +151,17 @@ func TestOpenCodeGoCardStructure(t *testing.T) {
 }
 
 // TestOllamaCardStructure proves the Ollama card keeps the shared progress-bar
-// presentation after the wallet migration: a Monthly row and a Balance row, with
-// the wallet amounts attached as their detail values instead of Session/Weekly.
+// presentation after the wallet migration: exactly one Monthly progress row with
+// the wallet amounts attached as its detail values instead of Session/Weekly.
 func TestOllamaCardStructure(t *testing.T) {
 	dto := map[string]any{
 		"name":    "ollama-test",
 		"success": true,
 		"quota": map[string]any{
 			"monthly":    map[string]any{"usage_percent": 25.05, "reset_display": "30d", "reset_in_sec": 2592000},
-			"balance":    map[string]any{"usage_percent": 74.95, "reset_display": "30d", "reset_in_sec": 2592000},
 			"spent":      15.03,
 			"requests":   1266,
-			"total":      44.97,
+			"remaining":  44.97,
 			"refill_cap": 60,
 		},
 	}
@@ -180,18 +179,15 @@ func TestOllamaCardStructure(t *testing.T) {
 		t.Error("Ollama card must display provider label")
 	}
 
-	// 两根进度条：Monthly 在前，Balance 在后。
-	if !strings.Contains(result, "Monthly") || !strings.Contains(result, "Balance") {
-		t.Fatalf("Ollama card must render Monthly and Balance progress rows, got %q", result)
+	// 只有一根进度条：月度额度与余额是同一笔钱的两面。
+	if strings.Contains(result, "Balance") {
+		t.Errorf("Ollama card must render only one progress row, got %q", result)
 	}
-	iMonthly := strings.Index(result, "Monthly")
-	iBalance := strings.Index(result, "Balance")
-	if !(iMonthly >= 0 && iBalance > iMonthly) {
-		t.Errorf("Ollama rows must be ordered Monthly then Balance; got %d, %d", iMonthly, iBalance)
+	if n := strings.Count(result, `class="qbw"`); n != 1 {
+		t.Errorf("Ollama card must render exactly one progress bar, got %d", n)
 	}
-	// 进度条本体（宽度百分比）要存在，而不是纯文本数字。
-	if !strings.Contains(result, "width:25") || !strings.Contains(result, "width:74") {
-		t.Errorf("both rows must render progress bars, got %q", result)
+	if !strings.Contains(result, "width:25") {
+		t.Errorf("the monthly row must render a progress bar, got %q", result)
 	}
 	// 金额挂在 details 上。
 	for _, want := range []string{"$15.03", "1266", "$44.97"} {

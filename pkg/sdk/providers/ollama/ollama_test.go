@@ -56,8 +56,11 @@ func TestParseOllamaQuotaWallet(t *testing.T) {
 	if math.Abs(data.Added) > 0.001 {
 		t.Fatalf("added = %v", data.Added)
 	}
-	if data.Monthly == nil || data.Balance == nil {
-		t.Fatalf("both progress rows must exist: %#v", data)
+	if data.Monthly == nil {
+		t.Fatalf("the monthly progress row must exist: %#v", data)
+	}
+	if math.Abs(data.Remaining-44.97) > 0.001 {
+		t.Fatalf("remaining = %v", data.Remaining)
 	}
 	if math.Abs(data.Monthly.UsagePercent-25.05) > 0.01 {
 		t.Fatalf("monthly used percent = %v, want ~25.05", data.Monthly.UsagePercent)
@@ -65,8 +68,9 @@ func TestParseOllamaQuotaWallet(t *testing.T) {
 	if data.Monthly.ResetInSec <= 0 || data.Monthly.ResetDisplay == "" {
 		t.Fatalf("monthly reset must derive from the refill date: %#v", data.Monthly)
 	}
-	if math.Abs(data.Balance.UsagePercent-74.95) > 0.01 {
-		t.Fatalf("balance percent = %v, want ~74.95", data.Balance.UsagePercent)
+	// 只有一根进度条：余额不是第二根条，而是 Remaining 金额。
+	if data.Monthly == nil {
+		t.Fatalf("the monthly row must be the only progress row: %#v", data)
 	}
 }
 
@@ -80,8 +84,8 @@ func TestParseOllamaQuotaLapsedWithoutCredits(t *testing.T) {
 	if !data.Lapsed {
 		t.Fatal("missing monthly credits must be treated as lapsed")
 	}
-	if data.Monthly != nil || data.Balance != nil {
-		t.Fatalf("lapsed must not carry progress rows: %#v", data)
+	if data.Monthly != nil {
+		t.Fatalf("lapsed must not carry a progress row: %#v", data)
 	}
 }
 
@@ -96,8 +100,9 @@ func TestParseOllamaQuotaRejectsBrokenNumbers(t *testing.T) {
 	}
 }
 
-// TestParseOllamaQuotaClampsBalance 证明 added credits 让余额超过上限时 clamp 100。
-func TestParseOllamaQuotaClampsBalance(t *testing.T) {
+// TestParseOllamaQuotaSingleRowIsMonthly 证明只产出一根进度条（月度额度），
+// 余额通过 Remaining/Total 暴露而不是第二根条。
+func TestParseOllamaQuotaSingleRowIsMonthly(t *testing.T) {
 	fragment := `<span>Monthly credits</span><span>$60</span>` +
 		`<span>Refills to $60 on ` + futureRefillDate() + `.</span>` +
 		`<span>Added credits</span><span>$30</span>` +
@@ -106,8 +111,11 @@ func TestParseOllamaQuotaClampsBalance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if data.Balance == nil || data.Balance.UsagePercent != 100 {
-		t.Fatalf("balance percent must clamp to 100, got %#v", data.Balance)
+	if data.Monthly == nil || data.Monthly.UsagePercent != 0 {
+		t.Fatalf("monthly row = %#v, want 0%% used", data.Monthly)
+	}
+	if math.Abs(data.Total-90) > 0.001 || math.Abs(data.Added-30) > 0.001 {
+		t.Fatalf("wallet figures = total %v added %v", data.Total, data.Added)
 	}
 }
 
