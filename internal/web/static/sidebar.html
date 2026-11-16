@@ -571,6 +571,10 @@
                 color: var(--accent);
                 margin-left: 8px;
             }
+            /* Ollama 月度行下方只显示余额，颜色与 Kimi 明细一致。 */
+            .qrd-balance {
+                color: var(--text);
+            }
             /* Shared account action button (re-login etc., error state):
                semantic button with themed idle, hover, active, and
                keyboard-focus states. Applies to EVERY provider's action
@@ -1409,7 +1413,10 @@
                     for (var i = 0; i < row.details.length; i++) {
                         var d = row.details[i];
                         if (!d) continue;
-                        html += '<span class="qrd-' + qesc(String(d.label || "").toLowerCase()) + '">' +
+                        // 允许 details 指定显式 class（例如 Ollama 的余额要与
+                        // Kimi 明细同色）；未指定时仍按 label 推导 qrd-<label>。
+                        var dcls = d.class || ("qrd-" + String(d.label || "").toLowerCase());
+                        html += '<span class="' + qesc(dcls) + '">' +
                             qesc(d.label || "") + ' ' + qesc(d.value || "") + '</span>';
                     }
                     html += '</div>';
@@ -1561,10 +1568,15 @@
                     // Ollama 是钱包制：月度额度与余额是同一笔钱的两面，
                     // 只画一根进度条（越满=用得越多），金额走行内 details。
                     if (d.monthly) {
+                        // 只显示余额；Spent/请求数不再上卡片（用户只关心还剩多少）。
                         var monthlyDetails = [];
-                        if (d.remaining) monthlyDetails.push({ label: "余额", value: "$" + d.remaining.toFixed(2) });
-                        if (d.spent) monthlyDetails.push({ label: "Spent", value: "$" + d.spent.toFixed(2) });
-                        if (d.requests) monthlyDetails.push({ label: "Req", value: String(d.requests) });
+                        if (d.remaining !== undefined) {
+                            monthlyDetails.push({
+                                label: "余额",
+                                value: "$" + Number(d.remaining).toFixed(2),
+                                class: "qrd-balance"
+                            });
+                        }
                         view.rows.push({
                             label: "Monthly",
                             percent: d.monthly.usage_percent,

@@ -189,10 +189,16 @@ func TestOllamaCardStructure(t *testing.T) {
 	if !strings.Contains(result, "width:25") {
 		t.Errorf("the monthly row must render a progress bar, got %q", result)
 	}
-	// 金额挂在 details 上。
-	for _, want := range []string{"$15.03", "1266", "$44.97"} {
-		if !strings.Contains(result, want) {
-			t.Errorf("Ollama card must show wallet detail %q, got %q", want, result)
+	// 明细只显示余额，且与 Kimi 明细同色（qrd-balance → var(--text)）。
+	if !strings.Contains(result, "余额 $44.97") {
+		t.Errorf("Ollama card must show the remaining balance, got %q", result)
+	}
+	if !strings.Contains(result, "qrd-balance") {
+		t.Errorf("the balance detail must use the shared balance class, got %q", result)
+	}
+	for _, stale := range []string{"Spent", "Req "} {
+		if strings.Contains(result, stale) {
+			t.Errorf("Ollama card must not show %q any more, got %q", stale, result)
 		}
 	}
 	// 旧 meter 行必须消失。
