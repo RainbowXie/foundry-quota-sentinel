@@ -37,6 +37,7 @@ func fetchCurrentUserAt(ctx context.Context, url, token string, client *http.Cli
 	req.Header.Set("accept", "*/*")
 	req.Header.Set("authorization", "Bearer "+token)
 	req.Header.Set("referer", "https://platform.deepseek.com/profile")
+	req.Header.Set("user-agent", deepSeekUserAgent)
 	if client == nil {
 		client = &http.Client{Timeout: 15e9}
 	}

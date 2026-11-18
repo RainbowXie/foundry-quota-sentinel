@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"os"
 	"strings"
 
 	"foundry-quota-sentinel/internal/config"
@@ -160,6 +162,15 @@ func tokenFingerprint(token string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// warnIdentityFailure 把身份推导失败写到 stderr：失败本身不阻断保存（名字按规则
+// 退化成 provider 默认名），但沉默会让"名字怎么变成 DeepSeek 了"无从排查。
+func warnIdentityFailure(provider string, err error) {
+	if err == nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "提示: 取 %s 账户身份失败，账户名将使用默认值: %v\n", provider, err)
+}
+
 // deriveCommandCodeIdentity 从登录拿到的 Cookie 里取身份。
 func deriveCommandCodeIdentity(cookie string) (auth.AccountIdentity, string) {
 	email, userName := auth.CommandCodeSessionIdentity(cookie)
@@ -175,7 +186,9 @@ func deriveCommandCodeIdentity(cookie string) (auth.AccountIdentity, string) {
 // deriveOpenCodeIdentity 用登录 Cookie 取 Console 用户资料。
 func deriveOpenCodeIdentity(cookie, wsid string) (auth.AccountIdentity, string) {
 	identity := auth.AccountIdentity{Provider: "OpenCode", ID: wsid}
-	if user, err := opencode.FetchUserIdentity(context.Background(), cookie, nil); err == nil {
+	user, err := opencode.FetchUserIdentity(context.Background(), cookie, nil)
+	warnIdentityFailure("OpenCode", err)
+	if err == nil {
 		if user.Email != "" {
 			identity.Email = user.Email
 		}
@@ -197,6 +210,7 @@ func deriveKimiIdentity(env kimi.KimiAuthEnvelope) auth.AccountIdentity {
 	}
 	user, err := kimi.FetchCurrentUser(context.Background(), env.AccessToken(), env.HTTPHeaders(), nil)
 	if err != nil {
+		warnIdentityFailure("Kimi", err)
 		return identity
 	}
 	if user.Global != "" {
@@ -212,6 +226,7 @@ func deriveDeepSeekIdentity(token string) auth.AccountIdentity {
 	identity := auth.AccountIdentity{Provider: "DeepSeek"}
 	user, err := deepseek.FetchCurrentUser(context.Background(), token, nil)
 	if err != nil {
+		warnIdentityFailure("DeepSeek", err)
 		return identity
 	}
 	identity.ID = user.ID
@@ -227,6 +242,7 @@ func deriveOllamaIdentity(cookie, userAgent string) auth.AccountIdentity {
 	q := &ollama.OllamaQuerier{Cookie: cookie, UserAgent: userAgent}
 	acc, err := q.FetchAccountIdentity()
 	if err != nil {
+		warnIdentityFailure("Ollama", err)
 		return identity
 	}
 	identity.Email = acc.Email

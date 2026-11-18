@@ -11,6 +11,11 @@ import (
 
 const deepseekWebBaseURL = "https://platform.deepseek.com/api/v0"
 
+// deepSeekUserAgent 是 DeepSeek 边缘 WAF 的通行证：同一个 token 用 Go 默认 UA
+// 会拿到 429 "Request Blocked"（HTML 错误页），用浏览器 UA 才返回 JSON。
+// 所有 Go 侧请求都必须带上，包括身份接口。
+const deepSeekUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+
 // DeepSeekWebQuerier 使用网页登录态捕获的 Bearer Token 访问 platform.deepseek.com 内部接口。
 // 能够获取官方 OpenAPI 无法直接提供的富量化指标（钱包汇总、Token 估算、按天明细）。
 type DeepSeekWebQuerier struct {
@@ -22,7 +27,7 @@ func (q *DeepSeekWebQuerier) setWebHeaders(req *http.Request) {
 	req.Header.Set("accept", "*/*")
 	req.Header.Set("authorization", "Bearer "+q.Token)
 	req.Header.Set("referer", "https://platform.deepseek.com/usage")
-	req.Header.Set("user-agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36")
+	req.Header.Set("user-agent", deepSeekUserAgent)
 	req.Header.Set("x-client-platform", "web")
 	req.Header.Set("x-client-version", "1.0.0")
 	req.Header.Set("x-app-version", "1.0.0")

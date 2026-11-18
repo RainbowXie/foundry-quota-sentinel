@@ -13,6 +13,11 @@ func TestFetchCurrentUser(t *testing.T) {
 		if r.Header.Get("authorization") != "Bearer FVEwezor" {
 			t.Fatalf("authorization = %q", r.Header.Get("authorization"))
 		}
+		// DeepSeek 的边缘 WAF 按 UA 拦截：Go 默认 UA 会拿到 429 Request Blocked，
+		// 身份接口必须带浏览器 UA，否则命名永远回退成默认名。
+		if got := r.Header.Get("user-agent"); got != deepSeekUserAgent {
+			t.Fatalf("user-agent = %q, want the browser UA %q", got, deepSeekUserAgent)
+		}
 		_, _ = w.Write([]byte(`{"code":0,"msg":"","data":{"biz_data":{"id":"4e28d9c7-48d3-46eb-bdec-b16544e46ef6",` +
 			`"email":"xy****6@163.com","mobile_number":"180******12","id_profile":{"name":"杳"}}}}`))
 	}))
