@@ -93,9 +93,10 @@ func baseURLForTest(u string) string { return u }
 // fakeKimiCDP 是账户页流程测试用的最小 CDP 替身：事件通道永不产出，用来驱动
 // "页面自己没有发出受保护请求"的分支。
 type fakeKimiCDP struct {
-	events  chan browserauth.Event
-	pageURL string
-	closed  bool
+	events       chan browserauth.Event
+	pageURL      string
+	responseBody string
+	closed       bool
 }
 
 func (f *fakeKimiCDP) EnableNetwork(context.Context) error { return nil }
@@ -116,8 +117,10 @@ func (f *fakeKimiCDP) NavigateWithLoader(context.Context, string, ...string) (st
 func (f *fakeKimiCDP) SetCookiesBestEffort(context.Context, []browserauth.Cookie) browserauth.CookieInjectionResult {
 	return browserauth.CookieInjectionResult{}
 }
-func (f *fakeKimiCDP) GetResponseBody(context.Context, string) (string, error) { return "", nil }
-func (f *fakeKimiCDP) Close() error                                            { f.closed = true; return nil }
+func (f *fakeKimiCDP) GetResponseBody(context.Context, string) (string, error) {
+	return f.responseBody, nil
+}
+func (f *fakeKimiCDP) Close() error { f.closed = true; return nil }
 
 type fakeKimiBrowser struct {
 	cdp *fakeKimiCDP
@@ -170,5 +173,38 @@ func TestKimiPageAuthFallsBackToProbe(t *testing.T) {
 	}
 	if ready != 1 {
 		t.Fatalf("ready signals = %d, want 1", ready)
+	}
+}
+
+// TestKimiResponseBodyValidRequiresGroupedQuota proves membership-page readiness
+// and rotation evidence keep using quota parsing (total + 5-hour) even though
+// login validation no longer depends on it.
+func TestKimiResponseBodyValidRequiresGroupedQuota(t *testing.T) {
+	now := time.Now()
+	totalReset := now.Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	fiveReset := now.Add(5 * time.Hour).UTC().Format(time.RFC3339Nano)
+	valid := `{"ratelimitCode5h":{"enabled":true,"resetTime":"` + fiveReset +
+		`","ratio":0},"subscriptionBalance":{"amountUsedRatio":0.0219,"kimiCodeUsedRatio":0.0199,"expireTime":"` + totalReset + `"}}`
+	stale7d := `{"ratelimitCode7d":{"enabled":true,"resetTime":"` + totalReset + `","ratio":0.1},"ratelimitCode5h":{"enabled":true,"resetTime":"` + fiveReset +
+		`","ratio":0},"subscriptionBalance":{"amountUsedRatio":0.0219,"kimiCodeUsedRatio":0.0199,"expireTime":"` + totalReset + `"}}`
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{name: "total and 5h", body: valid, want: true},
+		{name: "stale 7d tolerated", body: stale7d, want: true},
+		{name: "missing 5h", body: `{"subscriptionBalance":{"amountUsedRatio":0.0219,"kimiCodeUsedRatio":0.0199,"expireTime":"` + totalReset + `"}}`, want: false},
+		{name: "missing total", body: `{"ratelimitCode5h":{"enabled":true,"resetTime":"` + fiveReset + `","ratio":0}}`, want: false},
+		{name: "unauthenticated", body: `{"code":"unauthenticated"}`, want: false},
+		{name: "malformed json", body: "not json", want: false},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			cdp := &fakeKimiCDP{responseBody: tt.body}
+			if got := kimiResponseBodyValid(context.Background(), cdp, "req-1"); got != tt.want {
+				t.Fatalf("kimiResponseBodyValid(%s) = %v, want %v", tt.name, got, tt.want)
+			}
+		})
 	}
 }

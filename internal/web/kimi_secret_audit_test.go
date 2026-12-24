@@ -35,7 +35,6 @@ func TestKimiSecretAuditAcrossAllBoundaries(t *testing.T) {
 		return &kimi.KimiQuotaData{
 			Total:    kimi.KimiTotalUsage{TotalPercent: 2.19, KimiPercent: 0.20, CodePercent: 1.99, ResetDisplay: "2026-08-27"},
 			FiveHour: kimi.KimiQuotaUsage{UsagePercent: 0, ResetDisplay: "07-29 19:58"},
-			SevenDay: kimi.KimiQuotaUsage{UsagePercent: 10.42, ResetDisplay: "08-04 23:58"},
 		}, nil
 	}
 

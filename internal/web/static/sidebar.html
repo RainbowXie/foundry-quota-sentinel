@@ -1591,7 +1591,7 @@
             }
 
             // kimiAdapter converts Kimi DTO to shared view model.
-            // Task 2.5: five_hour→Rolling, seven_day→Weekly, total→Monthly with decimal precision.
+            // five_hour→Rolling, total→Monthly with decimal precision; no 7-day row exists upstream.
             function kimiAdapter(a) {
                 var view = {
                     provider: "kimi",
@@ -1612,13 +1612,6 @@
                         percentPrecision: 2,
                         resetInSec: d.five_hour.reset_in_sec,
                         tone: "g2"
-                    });
-                    if (d.seven_day) view.rows.push({
-                        label: "Weekly",
-                        percent: d.seven_day.usage_percent,
-                        percentPrecision: 2,
-                        resetInSec: d.seven_day.reset_in_sec,
-                        tone: "g3"
                     });
                     if (t.total_percent !== undefined) {
                         var monthlyRow = {

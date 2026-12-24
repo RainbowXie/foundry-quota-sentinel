@@ -67,8 +67,8 @@ func TestSidebarOpenPageHandlesResponse(t *testing.T) {
 
 // TestSidebarRendersKimiCardsWithoutBooster (task 5.5, updated by
 // fix-kimi-card-layout) proves the sidebar HTML has a Kimi cards container,
-// a kcard renderer using the shared Rolling/Weekly/Monthly labels (the old
-// provider-specific Chinese metric labels are gone from the renderer), a
+// a kcard renderer using the shared Rolling/Monthly labels (the old
+// provider-specific Chinese metric labels and Weekly row are gone), a
 // Kimi provider option in the add-account modal, and NO booster affordance
 // (购买加油包 / kimiAddon are removed from the card; the generic
 // context-menu account-page action remains).
@@ -83,10 +83,8 @@ func TestSidebarRendersKimiCardsWithoutBooster(t *testing.T) {
 		`function kcard`,
 		`function kimiAdapter`,
 		`label: "Rolling"`,
-		`label: "Weekly"`,
 		`label: "Monthly"`,
 		`d.five_hour`,
-		`d.seven_day`,
 		`t.total_percent`,
 		`type: "kimi"`,
 		`kimiDoLogin`,
@@ -99,6 +97,20 @@ func TestSidebarRendersKimiCardsWithoutBooster(t *testing.T) {
 	for _, stale := range []string{`总使用量`, `5 小时用量`, `7 天用量`, `kimiAddon`, `购买加油包`} {
 		if strings.Contains(s, stale) {
 			t.Fatalf("Kimi card must not contain %q (shared vocabulary; booster affordance removed)", stale)
+		}
+	}
+	start := strings.Index(s, "function kimiAdapter")
+	if start < 0 {
+		t.Fatal("kimiAdapter function missing")
+	}
+	end := strings.Index(s[start:], "function commandcodeAdapter")
+	if end < 0 {
+		t.Fatal("kimiAdapter terminator missing")
+	}
+	adapter := s[start : start+end]
+	for _, stale := range []string{`d.seven_day`, `label: "Weekly"`} {
+		if strings.Contains(adapter, stale) {
+			t.Fatalf("kimiAdapter must not contain %q", stale)
 		}
 	}
 }

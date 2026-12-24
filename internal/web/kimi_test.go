@@ -14,11 +14,11 @@ import (
 	"foundry-quota-sentinel/pkg/sdk/providers/kimi"
 )
 
-// TestKimiCardsReturnsSortedThreeMetricResults (task 5.2) proves the Kimi cards
-// endpoint concurrently fetches per-account three-metric quota, sorts by name,
-// and returns total/5h/7d decimal metrics with per-account success/error. One
-// account failure does NOT suppress other accounts.
-func TestKimiCardsReturnsSortedThreeMetricResults(t *testing.T) {
+// TestKimiCardsReturnsSortedGroupedMetricResults proves the Kimi cards endpoint
+// concurrently fetches per-account grouped total + 5-hour quota, sorts by name,
+// and returns decimal metrics with per-account success/error. One account failure
+// does NOT suppress other accounts.
+func TestKimiCardsReturnsSortedGroupedMetricResults(t *testing.T) {
 	srv := NewServer(nil)
 	srv.SetKimiProvider(func() []KimiAccount {
 		return []KimiAccount{
@@ -33,7 +33,6 @@ func TestKimiCardsReturnsSortedThreeMetricResults(t *testing.T) {
 		return &kimi.KimiQuotaData{
 			Total:    kimi.KimiTotalUsage{TotalPercent: 2.19, KimiPercent: 0.20, CodePercent: 1.99, ResetDisplay: "2026-08-27"},
 			FiveHour: kimi.KimiQuotaUsage{UsagePercent: 0, ResetDisplay: "07-29 19:58"},
-			SevenDay: kimi.KimiQuotaUsage{UsagePercent: 10.42, ResetDisplay: "08-04 23:58"},
 		}, nil
 	}
 
@@ -47,13 +46,17 @@ func TestKimiCardsReturnsSortedThreeMetricResults(t *testing.T) {
 	var got struct {
 		Success bool `json:"success"`
 		Data    []struct {
-			Name    string               `json:"name"`
-			Success bool                 `json:"success"`
+			Name    string              `json:"name"`
+			Success bool                `json:"success"`
 			Quota   *kimi.KimiQuotaData `json:"quota,omitempty"`
-			Error   string               `json:"error,omitempty"`
+			Error   string              `json:"error,omitempty"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+	raw := w.Body.String()
+	if strings.Contains(raw, "seven_day") {
+		t.Fatalf("/api/kimi must no longer expose seven_day: %s", raw)
+	}
+	if err := json.NewDecoder(strings.NewReader(raw)).Decode(&got); err != nil {
 		t.Fatal(err)
 	}
 	if !got.Success || len(got.Data) != 2 {
@@ -63,7 +66,7 @@ func TestKimiCardsReturnsSortedThreeMetricResults(t *testing.T) {
 	if got.Data[0].Name != "alpha" || !got.Data[0].Success || got.Data[0].Quota == nil {
 		t.Fatalf("first card = %#v", got.Data[0])
 	}
-	if got.Data[0].Quota.Total.TotalPercent != 2.19 || got.Data[0].Quota.SevenDay.UsagePercent != 10.42 {
+	if got.Data[0].Quota.Total.TotalPercent != 2.19 || got.Data[0].Quota.FiveHour.ResetDisplay != "07-29 19:58" {
 		t.Fatalf("first card meters = %#v", got.Data[0].Quota)
 	}
 	// One account failure does not suppress the other.
@@ -84,7 +87,6 @@ func TestKimiCardsEndpointExcludesAuthFields(t *testing.T) {
 		return &kimi.KimiQuotaData{
 			Total:    kimi.KimiTotalUsage{TotalPercent: 2.19, KimiPercent: 0.20, CodePercent: 1.99, ResetDisplay: "2026-08-27"},
 			FiveHour: kimi.KimiQuotaUsage{UsagePercent: 0, ResetDisplay: "07-29 19:58"},
-			SevenDay: kimi.KimiQuotaUsage{UsagePercent: 10.42, ResetDisplay: "08-04 23:58"},
 		}, nil
 	}
 
@@ -295,13 +297,12 @@ func TestKimiCardsPersistenceFailureSurfacesReLogin(t *testing.T) {
 	srv.kimiFetchWithRefresh = func(ctx context.Context, a KimiAccount) (*kimi.KimiQuotaData, *kimi.RefreshResult, error) {
 		// Refresh "succeeded": rotated tokens returned.
 		return &kimi.KimiQuotaData{
-				Total:    kimi.KimiTotalUsage{TotalPercent: 2.19, KimiPercent: 0.20, CodePercent: 1.99},
-				FiveHour: kimi.KimiQuotaUsage{UsagePercent: 0},
-				SevenDay: kimi.KimiQuotaUsage{UsagePercent: 10.42},
-			}, &kimi.RefreshResult{
-				AccessToken:  "rotated-access-SECRET",
-				RefreshToken: "rotated-refresh-SECRET",
-			}, nil
+			Total:    kimi.KimiTotalUsage{TotalPercent: 2.19, KimiPercent: 0.20, CodePercent: 1.99},
+			FiveHour: kimi.KimiQuotaUsage{UsagePercent: 0},
+		}, &kimi.RefreshResult{
+			AccessToken:  "rotated-access-SECRET",
+			RefreshToken: "rotated-refresh-SECRET",
+		}, nil
 	}
 	saveCalled := false
 	srv.SetKimiRefreshSave(func(name, access, refresh string) error {
@@ -373,7 +374,6 @@ func TestKimiCardsSerializesPerAccountRefresh(t *testing.T) {
 		return &kimi.KimiQuotaData{
 			Total:    kimi.KimiTotalUsage{TotalPercent: 1},
 			FiveHour: kimi.KimiQuotaUsage{UsagePercent: 0},
-			SevenDay: kimi.KimiQuotaUsage{UsagePercent: 2},
 		}, nil, nil
 	}
 	// No save callback (no rotation) so we isolate the serialization check.
@@ -415,7 +415,7 @@ func TestKimiCardsReloadsLatestTokenInLock(t *testing.T) {
 	var seenToken string
 	srv.kimiFetchWithRefresh = func(ctx context.Context, a KimiAccount) (*kimi.KimiQuotaData, *kimi.RefreshResult, error) {
 		seenToken = a.AccessToken
-		return &kimi.KimiQuotaData{Total: kimi.KimiTotalUsage{TotalPercent: 1}, FiveHour: kimi.KimiQuotaUsage{}, SevenDay: kimi.KimiQuotaUsage{}}, nil, nil
+		return &kimi.KimiQuotaData{Total: kimi.KimiTotalUsage{TotalPercent: 1}, FiveHour: kimi.KimiQuotaUsage{}}, nil, nil
 	}
 	// Simulate a concurrent rotation that updated the saved token BEFORE this
 	// request's closure ran. curKimi() returns the latest, so the closure must

@@ -148,7 +148,6 @@ func TestRefreshReplacementUpdatesCardData(t *testing.T) {
 		"success": true,
 		"quota": map[string]any{
 			"five_hour": map[string]any{"usage_percent": 10.5, "reset_display": "OLD-5H", "reset_in_sec": 3600},
-			"seven_day": map[string]any{"usage_percent": 40.0, "reset_display": "OLD-7D", "reset_in_sec": 86400},
 			"total": map[string]any{
 				"total_percent": 20.0, "kimi_percent": 0.5, "code_percent": 19.5,
 				"reset_display": "OLD-T", "reset_in_sec": 172800,
@@ -160,7 +159,6 @@ func TestRefreshReplacementUpdatesCardData(t *testing.T) {
 		"success": true,
 		"quota": map[string]any{
 			"five_hour": map[string]any{"usage_percent": 55.25, "reset_display": "NEW-5H", "reset_in_sec": 7200},
-			"seven_day": map[string]any{"usage_percent": 90.0, "reset_display": "NEW-7D", "reset_in_sec": 259200},
 			"total": map[string]any{
 				"total_percent": 75.5, "kimi_percent": 3.25, "code_percent": 72.25,
 				"reset_display": "NEW-T", "reset_in_sec": 1987200,
@@ -179,7 +177,7 @@ func TestRefreshReplacementUpdatesCardData(t *testing.T) {
 	}
 
 	// New values must replace old values.
-	for _, want := range []string{"55.25%", "2h", "90%", "3d", "75.5%", "23d", "Kimi 3.25%", "Code 72.25%"} {
+	for _, want := range []string{"55.25%", "2h", "75.5%", "23d", "Kimi 3.25%", "Code 72.25%"} {
 		if !strings.Contains(newOut, want) {
 			t.Errorf("refreshed card must contain %q (replaced value); got:\n%s", want, newOut)
 		}

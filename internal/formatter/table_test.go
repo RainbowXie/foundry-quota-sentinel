@@ -3,7 +3,9 @@ package formatter
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"foundry-quota-sentinel/pkg/sdk/providers/kimi"
 	"foundry-quota-sentinel/pkg/sdk/providers/opencode"
 )
 
@@ -56,3 +58,21 @@ func TestFormatOpenCodeTableLapsedSubscriptionRendersNotice(t *testing.T) {
 	}
 }
 
+func TestFormatKimiTableRendersOnlyTotalAnd5h(t *testing.T) {
+	data := &kimi.KimiQuotaData{
+		Total: kimi.KimiTotalUsage{
+			TotalPercent: 2.19, KimiPercent: 0.20, CodePercent: 1.99, ResetDisplay: "2026-08-27",
+		},
+		FiveHour:  kimi.KimiQuotaUsage{UsagePercent: 7.9, ResetDisplay: "07-29 19:58"},
+		FetchedAt: time.Date(2026, 7, 29, 16, 0, 0, 0, time.UTC),
+	}
+	out := FormatKimiTable("work", data)
+	for _, want := range []string{"总使用量", "Kimi 0.2%", "Code 1.99%", "5 小时用量 · Code", "7.9%"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("Kimi table missing %q; got:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "7 天用量") {
+		t.Fatalf("Kimi table must not render the removed 7-day row; got:\n%s", out)
+	}
+}

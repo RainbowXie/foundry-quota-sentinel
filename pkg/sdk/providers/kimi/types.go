@@ -18,11 +18,10 @@ var ErrKimiUnsupportedResponse = errors.New("Kimi 响应不受支持")
 var ErrKimiTimeout = errors.New("Kimi 请求超时")
 
 // KimiQuotaData 是 Kimi Code 专属的配额聚合模型。
-// 涵盖总量分组（包含 Kimi 与 Code 双段占比）、5 小时窗口及 7 天窗口。
+// 涵盖总量分组（包含 Kimi 与 Code 双段占比）与 5 小时窗口。
 type KimiQuotaData struct {
 	Total     KimiTotalUsage `json:"total"`
 	FiveHour  KimiQuotaUsage `json:"five_hour"`
-	SevenDay  KimiQuotaUsage `json:"seven_day"`
 	FetchedAt time.Time      `json:"fetched_at"`
 }
 

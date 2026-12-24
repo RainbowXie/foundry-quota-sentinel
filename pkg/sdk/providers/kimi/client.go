@@ -66,20 +66,51 @@ type KimiQuerier struct {
 
 // FetchQuota 使用当前持有的 AccessToken 查询 Kimi 原生配额数据。
 func (q *KimiQuerier) FetchQuota(ctx context.Context) (*KimiQuotaData, error) {
+	body, err := q.protectedStatsBody(ctx)
+	if err != nil {
+		return nil, err
+	}
+	data, err := ParseKimiQuota(body, time.Now())
+	if err != nil {
+		if isKimiAuthErrorCode(body) {
+			return nil, fmt.Errorf("%w: %v", ErrKimiAuthExpired, err)
+		}
+		return nil, fmt.Errorf("%w: %v", ErrKimiUnsupportedResponse, err)
+	}
+	return data, nil
+}
+
+// VerifyCredential 只判定凭据是否被受保护配额端点接受（HTTP 2xx 且无 Connect
+// unauthenticated 业务错误），不依赖配额字段能否解析。登录验收与 meter 结构
+// 解耦，上游增删指标不会把有效凭据判成登录失败。
+func (q *KimiQuerier) VerifyCredential(ctx context.Context) error {
+	body, err := q.protectedStatsBody(ctx)
+	if err != nil {
+		return err
+	}
+	if isKimiAuthErrorCode(body) {
+		return fmt.Errorf("%w: %s", ErrKimiAuthExpired, kimiConnectUnauthenticated)
+	}
+	return nil
+}
+
+// protectedStatsBody 发送受保护配额请求并返回 2xx 响应体；鉴权与传输保护
+// 在 FetchQuota 与 VerifyCredential 之间共用，避免两条路径分叉。
+func (q *KimiQuerier) protectedStatsBody(ctx context.Context) (string, error) {
 	if strings.TrimSpace(q.AccessToken) == "" {
-		return nil, fmt.Errorf("Kimi accessToken 为空")
+		return "", fmt.Errorf("Kimi accessToken 为空")
 	}
 	endpoint := kimiProtectedQuotaURL
 	if q.BaseURL != "" {
 		u, err := url.Parse(q.BaseURL)
 		if err != nil {
-			return nil, fmt.Errorf("Kimi base URL 无效: %w", err)
+			return "", fmt.Errorf("Kimi base URL 无效: %w", err)
 		}
 		if u.Scheme != "https" {
-			return nil, fmt.Errorf("Kimi base URL 必须为 https")
+			return "", fmt.Errorf("Kimi base URL 必须为 https")
 		}
 		if !kimiAllowedHost(u.Hostname()) {
-			return nil, fmt.Errorf("Kimi base URL 主机 %q 不在允许列表", u.Hostname())
+			return "", fmt.Errorf("Kimi base URL 主机 %q 不在允许列表", u.Hostname())
 		}
 		endpoint = u.Scheme + "://" + u.Host + "/apiv2/kimi.gateway.membership.v2.MembershipService/GetSubscriptionStats"
 	}
@@ -93,7 +124,7 @@ func (q *KimiQuerier) FetchQuota(ctx context.Context) (*KimiQuotaData, error) {
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, strings.NewReader("{}"))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrKimiTransport, err)
+		return "", fmt.Errorf("%w: %v", ErrKimiTransport, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
@@ -109,36 +140,28 @@ func (q *KimiQuerier) FetchQuota(ctx context.Context) (*KimiQuotaData, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%w: %v", ErrKimiTimeout, err)
+			return "", fmt.Errorf("%w: %v", ErrKimiTimeout, err)
 		}
-		return nil, fmt.Errorf("%w: %v", ErrKimiTransport, err)
+		return "", fmt.Errorf("%w: %v", ErrKimiTransport, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, fmt.Errorf("%w (HTTP 401)", ErrKimiAuthExpired)
+		return "", fmt.Errorf("%w (HTTP 401)", ErrKimiAuthExpired)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("%w: HTTP %d: %s", ErrKimiUnsupportedResponse, resp.StatusCode, string(body))
+		return "", fmt.Errorf("%w: HTTP %d: %s", ErrKimiUnsupportedResponse, resp.StatusCode, string(body))
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, kimiMaxResponseSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrKimiTransport, err)
+		return "", fmt.Errorf("%w: %v", ErrKimiTransport, err)
 	}
 	if len(body) > kimiMaxResponseSize {
-		return nil, fmt.Errorf("%w: 响应超过 %d 字节", ErrKimiUnsupportedResponse, kimiMaxResponseSize)
+		return "", fmt.Errorf("%w: 响应超过 %d 字节", ErrKimiUnsupportedResponse, kimiMaxResponseSize)
 	}
-
-	data, err := ParseKimiQuota(string(body), time.Now())
-	if err != nil {
-		if isKimiAuthErrorCode(string(body)) {
-			return nil, fmt.Errorf("%w: %v", ErrKimiAuthExpired, err)
-		}
-		return nil, fmt.Errorf("%w: %v", ErrKimiUnsupportedResponse, err)
-	}
-	return data, nil
+	return string(body), nil
 }
 
 func isKimiAuthErrorCode(body string) bool {

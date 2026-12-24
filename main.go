@@ -102,7 +102,7 @@ func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "  login-commandcode <名称> 弹窗登录 CommandCode 并保存 cookie 凭证")
 	fmt.Fprintln(w, "  login-ollama <名称>   弹窗登录 Ollama 并保存 cookie 凭证")
 	fmt.Fprintln(w, "  login-kimi <名称>     弹窗登录 Kimi Code 并保存网页凭证")
-	fmt.Fprintln(w, "  quota-kimi [名称]     查询 Kimi Code 总使用量(Kimi/Code)及 5 小时/7 天 Code 用量")
+	fmt.Fprintln(w, "  quota-kimi [名称]     查询 Kimi Code 总使用量(Kimi/Code)及 5 小时 Code 用量")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "环境变量（优先级高于配置文件）:")
 	fmt.Fprintln(w, "  OPENCODE_GO_AUTH_COOKIE")

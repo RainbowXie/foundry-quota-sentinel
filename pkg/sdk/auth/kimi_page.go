@@ -112,7 +112,7 @@ func runKimiPage(ctx context.Context, browser kimiLoginBrowser, pageURL string, 
 		return failAndWait(fmt.Errorf("Kimi 登录态恢复失败：页面未停留在 membership（path=%s），请重新登录", pathOnly(postURL)))
 	}
 
-	log.Printf("kimi: 账户页已认证（membership 页，受保护接口 200，三 metric 有效）")
+	log.Printf("kimi: 账户页已认证（membership 页，受保护接口 200，总量与 5 小时用量有效）")
 	SignalOpenPageReady()
 
 	watchCtx, cancelWatch := context.WithCancel(context.Background())
@@ -419,7 +419,7 @@ func kimiWaitForAuthDecision(ctx context.Context, cdp kimiCDP, events <-chan bro
 						continue
 					}
 					if !kimiResponseBodyValid(ctx, cdp, lf.RequestID) {
-						return fmt.Errorf("受保护接口响应体校验失败（Connect 错误或缺少双 meter）")
+						return fmt.Errorf("受保护接口响应体校验失败（Connect 错误或缺少总量/5 小时用量）")
 					}
 					postURL, err := cdp.PageURL(ctx, kimiHost)
 					if err != nil {
@@ -428,7 +428,7 @@ func kimiWaitForAuthDecision(ctx context.Context, cdp kimiCDP, events <-chan bro
 					if !isKimiConsolePage(postURL) {
 						return fmt.Errorf("受保护接口响应有效但页面未在 console（path=%s）", pathOnly(postURL))
 					}
-					log.Printf("kimi: 鉴权决定已观测（受保护接口 200，loaderId 匹配，双 meter 有效，console 页）")
+					log.Printf("kimi: 鉴权决定已观测（受保护接口 200，loaderId 匹配，总量与 5 小时用量有效，console 页）")
 					return nil
 				}
 				continue

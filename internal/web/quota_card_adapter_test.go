@@ -242,14 +242,13 @@ func TestOllamaErrorWithReLogin(t *testing.T) {
 }
 
 // TestKimiCardStructure proves Kimi card uses the shared foundation with
-// 5h, 7d, and total (Monthly) rows, preserving the Kimi/Code breakdown.
+// 5h (Rolling) and total (Monthly) rows, preserving the Kimi/Code breakdown.
 func TestKimiCardStructure(t *testing.T) {
 	dto := map[string]any{
 		"name":    "kimi-test",
 		"success": true,
 		"quota": map[string]any{
 			"five_hour": map[string]any{"usage_percent": 7.9, "reset_display": "07-31 16:58", "reset_in_sec": 18000},
-			"seven_day": map[string]any{"usage_percent": 56.45, "reset_display": "08-04 23:58", "reset_in_sec": 172800},
 			"total": map[string]any{
 				"total_percent": 11.86,
 				"kimi_percent":  0.03,
@@ -274,20 +273,19 @@ func TestKimiCardStructure(t *testing.T) {
 		t.Error("Kimi card must display provider label")
 	}
 
-	// Verify row order: Rolling, Weekly, Monthly
+	// Verify row order: Rolling, Monthly (no Weekly row exists)
 	iRolling := strings.Index(result, "Rolling")
-	iWeekly := strings.Index(result, "Weekly")
 	iMonthly := strings.Index(result, "Monthly")
-	if !(iRolling >= 0 && iWeekly > iRolling && iMonthly > iWeekly) {
-		t.Errorf("Kimi rows must be in order Rolling, Weekly, Monthly; got indices %d, %d, %d", iRolling, iWeekly, iMonthly)
+	if !(iRolling >= 0 && iMonthly > iRolling) {
+		t.Errorf("Kimi rows must be in order Rolling, Monthly; got indices %d, %d", iRolling, iMonthly)
+	}
+	if strings.Contains(result, "Weekly") {
+		t.Error("Kimi card must not render Weekly row")
 	}
 
 	// Verify decimal percentages preserved
 	if !strings.Contains(result, "7.9%") {
 		t.Error("Kimi Rolling must display 7.9%")
-	}
-	if !strings.Contains(result, "56.45%") {
-		t.Error("Kimi Weekly must display 56.45%")
 	}
 	if !strings.Contains(result, "11.86%") {
 		t.Error("Kimi Monthly must display 11.86%")
@@ -302,8 +300,8 @@ func TestKimiCardStructure(t *testing.T) {
 	}
 
 	// Compact duration format verification
-	if !strings.Contains(result, "5h") || !strings.Contains(result, "2d") || !strings.Contains(result, "23d") {
-		t.Error("Kimi card must use compact duration format (5h, 2d, 23d) from reset_in_sec")
+	if !strings.Contains(result, "5h") || !strings.Contains(result, "23d") {
+		t.Error("Kimi card must use compact duration format (5h, 23d) from reset_in_sec")
 	}
 }
 
@@ -317,7 +315,6 @@ func TestKimiPercentagePreservedWithCompactResets(t *testing.T) {
 		"success": true,
 		"quota": map[string]any{
 			"five_hour": map[string]any{"usage_percent": 28.21, "reset_display": "07-31 16:58", "reset_in_sec": 18000},
-			"seven_day": map[string]any{"usage_percent": 74.86, "reset_display": "08-04 23:58", "reset_in_sec": 172800},
 			"total": map[string]any{
 				"total_percent": 15.72,
 				"kimi_percent":  0.03,
@@ -335,21 +332,21 @@ func TestKimiPercentagePreservedWithCompactResets(t *testing.T) {
 	})
 
 	// Percentages MUST remain unchanged
-	for _, pct := range []string{"28.21%", "74.86%", "15.72%"} {
+	for _, pct := range []string{"28.21%", "15.72%"} {
 		if !strings.Contains(result, pct) {
 			t.Errorf("Kimi percentage %s must be preserved exactly", pct)
 		}
 	}
 
 	// Resets MUST use compact format
-	for _, reset := range []string{"5h", "2d", "23d"} {
+	for _, reset := range []string{"5h", "23d"} {
 		if !strings.Contains(result, reset) {
 			t.Errorf("Kimi reset must use compact format %s", reset)
 		}
 	}
 
 	// Absolute date strings MUST NOT appear
-	for _, absolute := range []string{"07-31 16:58", "08-04 23:58", "2026-08-28"} {
+	for _, absolute := range []string{"07-31 16:58", "2026-08-28"} {
 		if strings.Contains(result, absolute) {
 			t.Errorf("Kimi card must not display absolute reset %q", absolute)
 		}

@@ -68,9 +68,6 @@ func FormatKimiTable(accountName string, data *kimi.KimiQuotaData) string {
 	sb.WriteString(fmt.Sprintf("  5 小时用量 · Code: %s  reset %s\n",
 		kimi.FormatKimiPercent(data.FiveHour.UsagePercent),
 		data.FiveHour.ResetDisplay))
-	sb.WriteString(fmt.Sprintf("  7 天用量 · Code:   %s  reset %s\n",
-		kimi.FormatKimiPercent(data.SevenDay.UsagePercent),
-		data.SevenDay.ResetDisplay))
 	sb.WriteString("========================================\n")
 	sb.WriteString(fmt.Sprintf("\n查询时间: %s\n", data.FetchedAt.Format("2006-01-02 15:04:05")))
 	return sb.String()

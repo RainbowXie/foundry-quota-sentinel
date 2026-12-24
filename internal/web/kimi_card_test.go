@@ -125,7 +125,6 @@ func kimiSuccessDTO() map[string]any {
 		"success": true,
 		"quota": map[string]any{
 			"five_hour": map[string]any{"usage_percent": 7.9, "reset_display": "RESET-5H", "reset_in_sec": 18000},
-			"seven_day": map[string]any{"usage_percent": 56.45, "reset_display": "RESET-7D", "reset_in_sec": 172800},
 			"total": map[string]any{
 				"total_percent": 11.86,
 				"kimi_percent":  0.03,
@@ -180,27 +179,28 @@ func TestKimiCardsShareResponsiveGrid(t *testing.T) {
 
 // --- 1.3 distinct-value mapping ---
 
-// TestKimiCardRendersRollingWeeklyMonthlyMapping executes the renderer
-// with distinct synthetic values and proves the primary row ORDER and
-// exact field mapping: five_hour → Rolling, seven_day → Weekly,
-// total → Monthly (value + reset each). Old provider-specific Chinese
-// labels must be gone from a successful card.
-func TestKimiCardRendersRollingWeeklyMonthlyMapping(t *testing.T) {
+// TestKimiCardRendersRollingMonthlyMapping executes the renderer with distinct
+// synthetic values and proves the two primary rows and their exact field
+// mapping: five_hour → Rolling and total → Monthly (value + reset each).
+// Old provider-specific Chinese labels and the removed Weekly row must be gone.
+func TestKimiCardRendersRollingMonthlyMapping(t *testing.T) {
 	out := renderKimiCard(t, kimiSuccessDTO())
 
 	iRolling := strings.Index(out, "Rolling")
-	iWeekly := strings.Index(out, "Weekly")
 	iMonthly := strings.Index(out, "Monthly")
-	if iRolling < 0 || iWeekly < 0 || iMonthly < 0 {
-		t.Fatalf("successful Kimi card must render Rolling/Weekly/Monthly rows; got:\n%s", out)
+	if iRolling < 0 || iMonthly < 0 {
+		t.Fatalf("successful Kimi card must render Rolling/Monthly rows; got:\n%s", out)
 	}
-	if !(iRolling < iWeekly && iWeekly < iMonthly) {
-		t.Fatalf("row order must be Rolling, Weekly, Monthly (idx %d, %d, %d); got:\n%s", iRolling, iWeekly, iMonthly, out)
+	if !(iRolling < iMonthly) {
+		t.Fatalf("row order must be Rolling, Monthly (idx %d, %d); got:\n%s", iRolling, iMonthly, out)
+	}
+	if strings.Contains(out, "Weekly") {
+		t.Fatalf("successful Kimi card must not render Weekly row; got:\n%s", out)
 	}
 
 	segs := qrSegments(out)
-	if len(segs) < 3 {
-		t.Fatalf("expected at least 3 quota rows, got %d; markup:\n%s", len(segs), out)
+	if len(segs) != 2 {
+		t.Fatalf("expected exactly 2 quota rows, got %d; markup:\n%s", len(segs), out)
 	}
 	rowFor := func(label string) string {
 		for _, s := range segs {
@@ -216,16 +216,15 @@ func TestKimiCardRendersRollingWeeklyMonthlyMapping(t *testing.T) {
 		}
 		return ""
 	}
-	rolling, weekly, monthly := rowFor("Rolling"), rowFor("Weekly"), rowFor("Monthly")
-	if rolling == "" || weekly == "" || monthly == "" {
-		t.Fatalf("could not locate all three labeled rows; segments: %#v", segs)
+	rolling, monthly := rowFor("Rolling"), rowFor("Monthly")
+	if rolling == "" || monthly == "" {
+		t.Fatalf("could not locate both labeled rows; segments: %#v", segs)
 	}
 	expect := map[string][2]string{
 		"Rolling": {"7.9%", "5h"},
-		"Weekly":  {"56.45%", "2d"},
 		"Monthly": {"11.86%", "23d"},
 	}
-	rows := map[string]string{"Rolling": rolling, "Weekly": weekly, "Monthly": monthly}
+	rows := map[string]string{"Rolling": rolling, "Monthly": monthly}
 	for label, want := range expect {
 		if !strings.Contains(rows[label], want[0]) {
 			t.Fatalf("%s row must display its own percentage %s (distinct-value mapping); row: %s", label, want[0], rows[label])
@@ -235,7 +234,7 @@ func TestKimiCardRendersRollingWeeklyMonthlyMapping(t *testing.T) {
 		}
 	}
 
-	for _, stale := range []string{"总使用量", "5 小时用量", "7 天用量"} {
+	for _, stale := range []string{"总使用量", "5 小时用量", "7 天用量", "Weekly"} {
 		if strings.Contains(out, stale) {
 			t.Fatalf("successful Kimi card must not keep provider-specific label %q; got:\n%s", stale, out)
 		}
@@ -266,7 +265,6 @@ func TestKimiCardRendersMonthlyKimiCodeBreakdown(t *testing.T) {
 	dto := kimiSuccessDTO()
 	q := dto["quota"].(map[string]any)
 	q["five_hour"] = map[string]any{"usage_percent": 7.90, "reset_display": "R1", "reset_in_sec": 3600}
-	q["seven_day"] = map[string]any{"usage_percent": 0.0, "reset_display": "R2", "reset_in_sec": 86400}
 	q["total"] = map[string]any{"total_percent": 11.0, "kimi_percent": 0.0, "code_percent": 11.0, "reset_display": "R3", "reset_in_sec": 172800}
 	out2 := renderKimiCard(t, dto)
 	for _, want := range []string{"7.9%", "11%", "Kimi 0%", "Code 11%"} {
@@ -458,7 +456,7 @@ setImmediate(() => {
 
 // TestKimiCardErrorStateFabricatesNoMetrics renders a failed account and
 // proves the error branch shows the actionable error with its re-login
-// affordance and does NOT fabricate Rolling/Weekly/Monthly rows, a Monthly
+// affordance and does NOT fabricate Rolling/Monthly rows, a Monthly
 // breakdown, or a booster action.
 func TestKimiCardErrorStateFabricatesNoMetrics(t *testing.T) {
 	dto := map[string]any{"name": "broken-account", "success": false, "error": "凭证已过期，请重新登录"}

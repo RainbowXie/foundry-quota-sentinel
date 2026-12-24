@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +59,7 @@ func newKimiTestQuerier(t *testing.T, transport *fakeKimiTransport) *KimiQuerier
 
 func kimiValidStatsBody() string {
 	now := time.Now()
-	return kimiStatsFixture(now, 0.0219, 0.0199, kimiResetAt(now, 30*24*time.Hour), nil, kimiResetAt(now, 5*time.Hour), 0.1042, kimiResetAt(now, 7*24*time.Hour))
+	return kimiStatsFixture(now, 0.0219, 0.0199, kimiResetAt(now, 30*24*time.Hour), nil, kimiResetAt(now, 5*time.Hour))
 }
 
 func TestKimiQuerierSendsExactProtectedRequest(t *testing.T) {
@@ -86,14 +88,14 @@ func TestKimiQuerierSendsExactProtectedRequest(t *testing.T) {
 	}
 }
 
-func TestKimiQuerierParsesThreeMetricsOnSuccess(t *testing.T) {
+func TestKimiQuerierParsesGroupedMetricsOnSuccess(t *testing.T) {
 	tr := &fakeKimiTransport{body: kimiValidStatsBody()}
 	q := newKimiTestQuerier(t, tr)
 	got, err := q.FetchQuota(context.Background())
 	if err != nil {
 		t.Fatalf("FetchQuota: %v", err)
 	}
-	if got.Total.TotalPercent != 2.19 || got.FiveHour.UsagePercent != 0 || got.SevenDay.UsagePercent != 10.42 {
+	if got.Total.TotalPercent != 2.19 || got.FiveHour.UsagePercent != 0 {
 		t.Fatalf("meters = %#v", got)
 	}
 	if got.FetchedAt.IsZero() {
@@ -272,5 +274,105 @@ func TestKimiRefreshDoesNotFollowRedirectToEvilHost(t *testing.T) {
 	}
 	if rt.followedTo != "" {
 		t.Fatalf("FATAL: request reached redirect host %q", rt.followedTo)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// newKimiHTTPTestQuerier 把固定的 Kimi https 端点重定向到本地 httptest，
+// 既保留生产请求的白名单与路径，又让测试走真实 HTTP 响应路径。
+func newKimiHTTPTestQuerier(t *testing.T, handler http.Handler) *KimiQuerier {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		clone := req.Clone(req.Context())
+		clone.URL.Scheme = target.Scheme
+		clone.URL.Host = target.Host
+		clone.Host = target.Host
+		return srv.Client().Transport.RoundTrip(clone)
+	})
+	return &KimiQuerier{
+		AccessToken: "synthetic-bearer-token-for-tests",
+		Client:      &http.Client{Transport: tr},
+	}
+}
+
+func TestKimiVerifyCredentialAcceptsValidQuotaResponse(t *testing.T) {
+	q := newKimiHTTPTestQuerier(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %q, want POST", r.Method)
+		}
+		if r.URL.Path != "/apiv2/kimi.gateway.membership.v2.MembershipService/GetSubscriptionStats" {
+			t.Errorf("path = %q, want protected quota path", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer synthetic-bearer-token-for-tests" {
+			t.Errorf("Authorization = %q, want Bearer token", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, kimiValidStatsBody())
+	}))
+	if err := q.VerifyCredential(context.Background()); err != nil {
+		t.Fatalf("VerifyCredential must accept a valid quota response: %v", err)
+	}
+}
+
+func TestKimiVerifyCredentialIgnoresQuotaShapeOn2xx(t *testing.T) {
+	cases := map[string]string{
+		"missing meters":     `{}`,
+		"missing 5h meter":   `{"subscriptionBalance":{"amountUsedRatio":0.1,"kimiCodeUsedRatio":0.05}}`,
+		"malformed quota":    `{"subscriptionBalance":{"amountUsedRatio":"bad"}}`,
+		"non-json body":      `not json`,
+		"other business err": `{"code":"permission_denied"}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			q := newKimiHTTPTestQuerier(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, body)
+			}))
+			if err := q.VerifyCredential(context.Background()); err != nil {
+				t.Fatalf("2xx response without unauthenticated must pass (%s): %v", name, err)
+			}
+		})
+	}
+}
+
+func TestKimiVerifyCredentialRejectsUnauthenticatedBusinessCode(t *testing.T) {
+	q := newKimiHTTPTestQuerier(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"code":"unauthenticated"}`)
+	}))
+	err := q.VerifyCredential(context.Background())
+	if !errors.Is(err, ErrKimiAuthExpired) {
+		t.Fatalf("err = %v, want ErrKimiAuthExpired", err)
+	}
+}
+
+func TestKimiVerifyCredentialRejectsHTTP401(t *testing.T) {
+	q := newKimiHTTPTestQuerier(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"code":"unauthenticated"}`)
+	}))
+	err := q.VerifyCredential(context.Background())
+	if !errors.Is(err, ErrKimiAuthExpired) {
+		t.Fatalf("err = %v, want ErrKimiAuthExpired", err)
+	}
+}
+
+func TestKimiVerifyCredentialRejectsNon2xx(t *testing.T) {
+	q := newKimiHTTPTestQuerier(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, "boom")
+	}))
+	err := q.VerifyCredential(context.Background())
+	if !errors.Is(err, ErrKimiUnsupportedResponse) {
+		t.Fatalf("err = %v, want ErrKimiUnsupportedResponse", err)
 	}
 }

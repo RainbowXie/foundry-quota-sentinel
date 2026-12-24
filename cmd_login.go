@@ -158,8 +158,7 @@ func cmdLoginKimi() {
 	fmt.Println("正在打开 Kimi 登录窗口，请在窗口内完成 Kimi 登录…")
 	validate := func(accessToken string) bool {
 		q := &kimi.KimiQuerier{AccessToken: accessToken}
-		_, err := q.FetchQuota(context.Background())
-		return err == nil
+		return q.VerifyCredential(context.Background()) == nil
 	}
 	env, err := auth.RunKimiLogin(validate)
 	if err != nil {

@@ -105,9 +105,9 @@ func assertSerializedAcrossProcesses(t *testing.T, outA, outB string) {
 	}
 }
 
-// TestUsageListsKimiCommands (task 5.4) proves the help text lists the Kimi
-// login and quota commands with the membership metric semantics: total usage
-// split into Kimi + Code, plus 5-hour and 7-day Code usage.
+// TestUsageListsKimiCommands proves the help text lists the Kimi login and quota
+// commands with the membership metric semantics: total usage split into Kimi +
+// Code, plus 5-hour Code usage (no removed 7-day window).
 func TestUsageListsKimiCommands(t *testing.T) {
 	var buf bytes.Buffer
 	writeUsage(&buf)
@@ -118,13 +118,12 @@ func TestUsageListsKimiCommands(t *testing.T) {
 		}
 	}
 	// The quota-kimi line must describe the membership metrics: total usage
-	// with Kimi + Code, plus 5-hour/7-day Code — no rolling/weekly/frequency
-	// language.
-	if !strings.Contains(got, "总使用量(Kimi/Code)") || !strings.Contains(got, "5 小时/7 天 Code") {
-		t.Fatalf("help text must label Kimi metrics as 总使用量(Kimi/Code) and 5 小时/7 天 Code: %s", got)
+	// with Kimi + Code, plus 5-hour Code — no removed 7-day/window language.
+	if !strings.Contains(got, "总使用量(Kimi/Code)") || !strings.Contains(got, "5 小时 Code") {
+		t.Fatalf("help text must label Kimi metrics as 总使用量(Kimi/Code) and 5 小时 Code: %s", got)
 	}
-	if strings.Contains(got, "本周用量") || strings.Contains(got, "频率限制") {
-		t.Fatalf("help text must not carry obsolete weekly/frequency language: %s", got)
+	if strings.Contains(got, "7 天") || strings.Contains(got, "本周用量") || strings.Contains(got, "频率限制") {
+		t.Fatalf("help text must not carry removed 7-day or obsolete weekly/frequency language: %s", got)
 	}
 }
 

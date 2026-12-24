@@ -15,7 +15,6 @@ type kimiRateLimit struct {
 
 type kimiStatsResponse struct {
 	RatelimitCode5h     *kimiRateLimit `json:"ratelimitCode5h,omitempty"`
-	RatelimitCode7d     *kimiRateLimit `json:"ratelimitCode7d,omitempty"`
 	SubscriptionBalance *struct {
 		AmountUsedRatio   *float64 `json:"amountUsedRatio,omitempty"`
 		KimiCodeUsedRatio *float64 `json:"kimiCodeUsedRatio,omitempty"`
@@ -40,9 +39,6 @@ func ParseKimiQuota(body string, now time.Time) (*KimiQuotaData, error) {
 	if err := json.Unmarshal([]byte(body), &raw); err != nil {
 		return nil, fmt.Errorf("Kimi 响应解析失败: %w", err)
 	}
-	if raw.RatelimitCode7d == nil {
-		return nil, fmt.Errorf("Kimi 响应缺少 7 天用量 meter (ratelimitCode7d)")
-	}
 	if raw.RatelimitCode5h == nil {
 		return nil, fmt.Errorf("Kimi 响应缺少 5 小时用量 meter (ratelimitCode5h)")
 	}
@@ -57,14 +53,9 @@ func ParseKimiQuota(body string, now time.Time) (*KimiQuotaData, error) {
 	if err != nil {
 		return nil, err
 	}
-	sevenDay, err := parseKimiRateLimit(raw.RatelimitCode7d, "7 天用量", now, kimiShortResetDisplay)
-	if err != nil {
-		return nil, err
-	}
 	return &KimiQuotaData{
 		Total:     total,
 		FiveHour:  fiveHour,
-		SevenDay:  sevenDay,
 		FetchedAt: now,
 	}, nil
 }
